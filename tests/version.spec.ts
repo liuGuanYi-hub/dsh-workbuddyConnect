@@ -59,14 +59,14 @@ describe('peer manifest pins the verified DSH cores', () => {
    * nobody verified. Upstream therefore pinned the seven DSH service peers to
    * exactly the core each release was smoke-tested on.
    *
-   * This fork departs from that pin for one measured reason: the 0.2.1-rc.1
-   * desktop update moved the host past the rc.2 tuple, and DSH rejects a
+   * This fork departs from that pin for one measured reason: the 0.3.0-rc.2
+   * desktop update moved the host past the 0.2.x series, and DSH rejects a
    * plugin whose peers do not satisfy the *runtime* version (it evaluates
    * `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`
    * over each `@deepseek-ai/dsh-*` peer). An exact rc.2 pin turns every host
    * upgrade into "plugin flagged incompatible" even when the plugin's own
-   * surface is unchanged. The peers therefore carry the 0.2.1-rc.1 caret
-   * arm, which the runtime checker accepts for 0.2.1 and later 0.2.x cores;
+   * surface is unchanged. The peers therefore carry the 0.3.0-rc.2 caret
+   * arm, which the runtime checker accepts for 0.3.0-rc.2 and later 0.3.x cores;
    * every core this fork actually ran on is listed in the compatibility
    * table, so an unverified core is a documented gap rather than a silent
    * claim.
@@ -91,12 +91,12 @@ describe('peer manifest pins the verified DSH cores', () => {
     '@deepseek-ai/dsh-settings',
   ] as const
 
-  it('each DSH service peer admits the 0.2.1-rc.1 runtime', () => {
+  it('each DSH service peer admits the 0.3.0-rc.2 runtime', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string> }
     for (const name of DSH_SERVICE_PEERS) {
-      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('^0.2.1-rc.1')
+      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('^0.3.0-rc.2')
     }
   })
 
@@ -114,13 +114,13 @@ describe('peer manifest pins the verified DSH cores', () => {
     // pi-ai at the profile root wins bare-specifier resolution and the plugin
     // loads the wrong generation. A regular dependency installs beside the
     // plugin and resolves first, whatever the profile root holds.
-    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('1.3.0')
+    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('1.9.0')
     expect(
       pkg.peerDependencies['@earendil-works/pi-ai'],
       'pi-ai must not also be a peer: a peer declaration is what allowed the hoisted copy to win',
     ).toBeUndefined()
     // The dev entry keeps local builds and tests on the same generation, and
     // stays exact so no caret can widen the supported set by itself.
-    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('1.3.0')
+    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('1.9.0')
   })
 })

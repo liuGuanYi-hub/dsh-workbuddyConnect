@@ -47,18 +47,20 @@ function sessionStore() {
   let state: {
     current: { provider: string, model: string } | null | undefined
     status: string
+    pending: null
     routable: boolean | null
-  } = { current: null, status: 'loading', routable: null }
+  } = { current: null, status: 'loading', pending: null, routable: null }
   return {
     directory: {
       getSnapshot: () => state,
       subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-    } as WorkBuddyProbeControlProps['directory'],
+    } as unknown as WorkBuddyProbeControlProps['directory'],
     /** Land the session's projection, the way the host's syncInputs does. */
     arrive(current: { provider: string, model: string } | null | undefined): void {
       state = {
         current,
         status: current === null || current === undefined ? 'loading' : 'ready',
+        pending: null,
         routable: current == null ? null : true,
       }
       listeners.forEach(listener => listener())

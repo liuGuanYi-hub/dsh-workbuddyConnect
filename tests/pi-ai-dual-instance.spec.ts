@@ -69,9 +69,18 @@ function materialiseSecondCopy(): { root: string; dir: string } {
   cpSync(source, dir, { recursive: true })
   const deps = join(dir, 'node_modules')
   mkdirSync(deps, { recursive: true })
-  for (const name of ['zod', 'typebox', 'partial-json', 'openai', 'ws']) {
+  // pi-ai 1.9.0 declares scoped sibling packages (@earendil-works/pi-schema,
+  // pi-telemetry) as well as the unscoped SDKs the fixture used to hardcode.
+  // Mirror every declared dependency the installed store carries so a future
+  // pi-ai release cannot silently fall outside the second copy.
+  const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+  }
+  for (const name of Object.keys(manifest.dependencies ?? {})) {
     const from = join(store, name)
     if (!existsSync(from)) continue
+    const dest = join(deps, name)
+    mkdirSync(dirname(dest), { recursive: true })
     if (process.platform === 'win32') {
       // Windows `dir` symlinks need Developer Mode or elevation and otherwise
       // fail with EPERM, which would turn this test into a false failure on
@@ -79,17 +88,17 @@ function materialiseSecondCopy(): { root: string; dir: string } {
       // directory targets, which is all this fixture requires — the copy is
       // what the test is about, not the link flavour.
       try {
-        symlinkSync(from, join(deps, name), 'junction')
+        symlinkSync(from, dest, 'junction')
         continue
       } catch {
         // Junctions need an absolute target; fall through to an outright copy
         // so the fixture still resolves on any Windows configuration.
       }
     } else {
-      symlinkSync(from, join(deps, name), 'dir')
+      symlinkSync(from, dest, 'dir')
       continue
     }
-    cpSync(from, join(deps, name), { recursive: true })
+    cpSync(from, dest, { recursive: true })
   }
   return { root, dir }
 }

@@ -27,14 +27,20 @@ export const WORKBUDDY_PROVIDER = 'workbuddy'
 export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
 
 /**
- * Image-request budgets at the dsh-llm-pi-ai defaults; the profile type made
- * them required in 0.1.1-rc.2. They bound requests to models whose catalog
- * entry declares `supportsImages`; text-only models never receive images.
+ * Image-request budgets at the dsh-llm-pi-ai defaults. The count, offload,
+ * and byte-divisor fields became required when 0.3.0-rc.2 split the image
+ * policy into count, byte, and pixel budgets (`maxRequestImages`,
+ * `imageOffloadCountQuantum`, `requestImageBudgetCount`). They bound requests
+ * to models whose catalog entry declares `supportsImages`; text-only models
+ * never receive images.
  */
 const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
+  maxRequestImages: 50,
+  imageOffloadCountQuantum: 10,
+  requestImageBudgetCount: 20,
   requestImagePixelBudget: 4_194_304,
-  requestImageMaxBytes: 1_048_576,
+  maxImageBytes: 1_048_576,
 } as const
 
 /**

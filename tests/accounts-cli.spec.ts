@@ -404,6 +404,7 @@ describe('accounts quota', () => {
   }
 
   it('says nothing is on record before the first check', async () => {
+    await setup()
     const { code, out, json } = await capture(['accounts', 'quota', '--json'])
     expect(code).toBe(0)
     expect(json['checked']).toBe(false)

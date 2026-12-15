@@ -44,9 +44,9 @@ describe('pi-ai resolution guard', () => {
 
   it('reports a newer copy too', () => {
     // The other direction: a third-party updater moving pi-ai to 1.x (#86).
-    const warning = piAiVersionWarning('1.0.4')
+    const warning = piAiVersionWarning('1.10.0')
     expect(warning).toBeDefined()
-    expect(warning).toContain('1.0.4')
+    expect(warning).toContain('1.10.0')
     expect(warning).toContain(REQUIRED_PI_AI_VERSION)
   })
 
