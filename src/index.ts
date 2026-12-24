@@ -23,6 +23,7 @@ import { atRestKeyProviderFor, WorkBuddyAtRestKeyProvider } from './desktop-cred
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, WorkBuddyCatalog } from './catalog.ts'
 import { workbuddyCatalogPath, WorkBuddyCatalogStore } from './catalog-store.ts'
 import { WorkBuddyVisibilityStore, workbuddyVisibilityPath } from './visibility-store.ts'
+import { defaultHiddenModelIds } from './visibility-defaults.ts'
 import { WorkBuddyQuotaStore, workbuddyQuotaPath } from './quota-state.ts'
 import { WorkBuddyQuotaCheckService } from './quota-check-service.ts'
 import { WorkBuddyQuotaCheckStore, workbuddyQuotaCheckPath } from './quota-check-store.ts'
@@ -66,6 +67,13 @@ export {
   WorkBuddyVisibilityStore,
   workbuddyVisibilityPath,
 } from './visibility-store.ts'
+export {
+  deepSeekReferenceRate,
+  defaultHiddenModelIds,
+  isDeepSeekModel,
+  isFreeModel,
+  modelCreditsRate,
+} from './visibility-defaults.ts'
 export {
   fingerprintModel,
   WorkBuddyProbeStore,
@@ -476,6 +484,17 @@ export function visibilityAccountOf(credential: Pick<WorkBuddyCredential, 'uid' 
   return credential.uid === '' ? undefined : credentialIdentity(credential)
 }
 
+/**
+ * Model ids hidden from the picker for one account: its own saved list once
+ * it has one (even an explicit empty list), otherwise the default policy
+ * evaluated against the catalog currently being served.
+ */
+function effectiveHiddenModels(runtime: VariantRuntime, account: string): readonly string[] {
+  return runtime.visibilityStore.has(account)
+    ? runtime.visibilityStore.disabled(account)
+    : defaultHiddenModelIds(runtime.catalog.current())
+}
+
 /** Read the configured explicit auth-file path for one variant. */
 function configuredAuthFile(config: Config, variant: WorkBuddyVariant): string | undefined {
   return variant.id === CN_VARIANT.id ? config.authFile : config.authFileAI
@@ -855,7 +874,7 @@ async function startVariant(ctx: Context, runtime: VariantRuntime): Promise<bool
       // invalidate, and a signed-out or uid-less variant hides nothing.
       hidden: () => {
         const account = runtime.account()
-        return account === undefined ? [] : runtime.visibilityStore.disabled(account)
+        return account === undefined ? [] : effectiveHiddenModels(runtime, account)
       },
     })
     runtime.invalidate = () => {
@@ -1102,7 +1121,7 @@ export function apply(ctx: Context, config: Config): void {
           const account = runtime.account()
           return account === undefined
             ? undefined
-            : { account, disabled: runtime.visibilityStore.disabled(account) }
+            : { account, disabled: effectiveHiddenModels(runtime, account) }
         },
         // Parked accounts and the active pointer, so the card can render a
         // switcher without a second request. Absent when this host has no
@@ -1201,7 +1220,12 @@ export function apply(ctx: Context, config: Config): void {
             return { state: 'stale-account', reason: 'the signed-in account changed' }
           }
           try {
-            runtime.visibilityStore.setVisible(account, modelId, visible)
+            // The first toggle for an account snapshots the default policy
+            // into the saved list, so the models it was hiding stay hidden.
+            const defaults = runtime.visibilityStore.has(account)
+              ? []
+              : defaultHiddenModelIds(runtime.catalog.current())
+            runtime.visibilityStore.setVisible(account, modelId, visible, defaults)
           } catch (error: unknown) {
             // A toggle that did not persist must not be reported as saved.
             return { state: 'failed', reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }

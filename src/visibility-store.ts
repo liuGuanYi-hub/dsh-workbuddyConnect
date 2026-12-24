@@ -2,11 +2,20 @@
  * Per-account model-visibility preferences: which models the signed-in account
  * has hidden from the DSH model picker (issue #36).
  *
- * A disabled *list*, deliberately not an enabled whitelist: a new account and a
- * model the upstream adds both start visible, and an id that temporarily
- * disappears from the catalog is kept — when the model returns it stays hidden
- * until this account says otherwise. Entries are also kept across sign-outs, so
- * returning to an account restores exactly what it left.
+ * An absent account entry means "no preference yet": the plugin applies its
+ * default policy (free models, DeepSeek, and models cheaper than DeepSeek stay
+ * visible — see `visibility-defaults.ts`), re-evaluated against the catalog
+ * currently being served. Once the account has an explicit entry — even one
+ * with an empty `disabled` list, meaning "show everything" — that saved list is
+ * authoritative and catalog changes never override it. A model the upstream
+ * adds starts visible for an explicit account, and an id that temporarily
+ * disappears from the catalog is kept so it stays hidden when it returns.
+ * Entries are also kept across sign-outs, so returning to an account restores
+ * exactly what it left.
+ *
+ * A disabled *list*, deliberately not an enabled whitelist: the stored state
+ * is only the user's own deviations from visibility, and an id the upstream
+ * drops is not silently forgotten.
  *
  * One file per variant (the two endpoints share model ids but never
  * preferences), keyed by the same `uid:enterpriseId` identity the saved
@@ -79,7 +88,8 @@ export interface WorkBuddyVisibilityStoreOptions {
  * Unlike the saved-catalog store, a failed *write* propagates: the caller
  * reports it to the user rather than answering "hidden" for a preference that
  * did not persist. Reads stay forgiving — a corrupt or unreadable file is
- * "nothing hidden", which only ever shows models the account can still pick.
+ * treated as "no saved entry", which falls back to the default policy rather
+ * than throwing.
  */
 export class WorkBuddyVisibilityStore {
   private readonly path: string
@@ -119,6 +129,11 @@ export class WorkBuddyVisibilityStore {
     return accounts
   }
 
+  /** Whether this account has an explicit saved list (even an empty one). */
+  has(account: string): boolean {
+    return this.load()[account] !== undefined
+  }
+
   /** The model ids one account has hidden; empty when it never hid any. */
   disabled(account: string): readonly string[] {
     return this.load()[account]?.disabled ?? []
@@ -127,18 +142,21 @@ export class WorkBuddyVisibilityStore {
   /**
    * Show or hide one model for one account, persisting before committing.
    *
-   * Re-enabling (showing) the last hidden model removes the account's entry
-   * entirely — an absent entry and an empty list mean the same thing
-   * (everything visible), and the file should not accumulate empty buckets.
-   * Throws when the write fails, leaving the in-memory state untouched so a
-   * re-read cannot lie about what was persisted.
+   * The first write for an account starts from `baseDisabled` — the default
+   * policy computed for the catalog in effect — so a user's first toggle
+   * records a full explicit list rather than discarding the models the policy
+   * was already hiding. Later writes ignore `baseDisabled` and edit the saved
+   * list. Showing the last hidden model keeps an explicit empty entry: an
+   * absent entry would fall back to the default policy and re-hide models the
+   * user just chose to show. Throws when the write fails, leaving the
+   * in-memory state untouched so a re-read cannot lie about what was persisted.
    */
-  setVisible(account: string, model: string, visible: boolean): void {
-    const current = this.load()[account]?.disabled ?? []
+  setVisible(account: string, model: string, visible: boolean, baseDisabled: readonly string[] = []): void {
+    const existing = this.load()[account]
+    const current = existing?.disabled ?? [...new Set(baseDisabled)]
     const next = visible ? current.filter(id => id !== model) : [...new Set([...current, model])]
     const accounts = { ...this.load() }
-    if (next.length === 0) delete accounts[account]
-    else accounts[account] = { account, disabled: next, updatedAtMs: Date.now() }
+    accounts[account] = { account, disabled: next, updatedAtMs: Date.now() }
     this.persist(accounts)
     this.accounts = accounts
   }

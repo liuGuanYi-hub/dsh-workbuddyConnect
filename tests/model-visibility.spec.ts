@@ -99,14 +99,32 @@ describe('A. disabled-list semantics (visibility store)', () => {
     expect(store.disabled('uid-a:')).toEqual(['glm-5.3', 'hy3'])
   })
 
-  it('removes the account bucket once nothing is hidden', () => {
+  it('keeps an explicit empty list once the user shows the last hidden model', () => {
     const dir = tempDir('wb-vis-')
     const path = join(dir, 'v.json')
     const store = new WorkBuddyVisibilityStore(path)
     store.setVisible('uid-a:', 'hy3', false)
     store.setVisible('uid-a:', 'hy3', true)
     expect(store.disabled('uid-a:')).toEqual([])
-    expect(JSON.parse(readFileSync(path, 'utf8')).accounts).toEqual({})
+    expect(store.has('uid-a:')).toBe(true)
+    // The explicit empty entry stays on disk: an absent entry would fall back
+    // to the default policy and re-hide models the user just chose to show.
+    expect(JSON.parse(readFileSync(path, 'utf8')).accounts['uid-a:'].disabled).toEqual([])
+    expect(store.has('uid-b:')).toBe(false)
+  })
+
+  it('the first toggle starts from the default hidden list; later toggles keep the saved list', () => {
+    const path = join(tempDir('wb-vis-'), 'v.json')
+    const store = new WorkBuddyVisibilityStore(path)
+    expect(store.has('uid-a:')).toBe(false)
+    // The policy hides glm-5.3 and auto; showing one of them keeps the other
+    // hidden in the explicit list the write snapshots.
+    store.setVisible('uid-a:', 'glm-5.3', true, ['glm-5.3', 'auto'])
+    expect(store.has('uid-a:')).toBe(true)
+    expect(store.disabled('uid-a:')).toEqual(['auto'])
+    // A later write ignores the base: the user's own list is authoritative.
+    store.setVisible('uid-a:', 'hy3', false, ['glm-5.3', 'auto'])
+    expect(store.disabled('uid-a:')).toEqual(['auto', 'hy3'])
   })
 
   it('a malformed file reads as nothing hidden and can be replaced', () => {

@@ -65,6 +65,25 @@ function catalogEnvelope(modelId: string, name: string): string {
   })
 }
 
+/** A CN catalog envelope carrying a priced roster for default-visibility tests. */
+function pricedCatalogEnvelope(models: readonly { id: string; name: string; credits?: string }[]): string {
+  return JSON.stringify({
+    code: 0,
+    msg: 'ok',
+    data: {
+      models: models.map(model => ({
+        id: model.id,
+        name: model.name,
+        maxInputTokens: 100_000,
+        maxOutputTokens: 1_000,
+        supportsImages: true,
+        ...model.credits === undefined ? {} : { credits: model.credits },
+      })),
+      agents: [{ name: 'cli', models: models.map(model => model.id) }],
+    },
+  })
+}
+
 function fakeResponse(body: string, ok = true, status = 200): Response {
   return { ok, status, text: () => Promise.resolve(body) } as unknown as Response
 }
@@ -141,6 +160,69 @@ describe('catalog lifecycle', () => {
     expect((await ctx.llm.listModels('workbuddy')).map(model => model.id)).not.toContain('minimax-m3-pay')
   })
 
+  it('hides non-free/non-DeepSeek/pricier models by default and snapshots that policy on the first toggle', async () => {
+    const root = await tempDir()
+    const cnFile = join(root, 'cn.info')
+    await writeFile(cnFile, credentialDocument('copilot.tencent.com', 'uid-a'))
+    vi.stubEnv('DSH_HOME', root)
+    vi.stubEnv('WORKBUDDY_AUTH_FILE', cnFile)
+    vi.stubEnv('WORKBUDDY_AI_AUTH_FILE', join(root, 'absent.info'))
+    // Leave this test's own calls to the mounted routes alone: delegate
+    // loopback requests to the real fetch, answer only upstream ones.
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith('http://127.0.0.1')) return realFetch(url, init)
+      return fakeResponse(pricedCatalogEnvelope([
+        { id: 'free-model', name: 'Free Model', credits: 'x0.00 credits' },
+        { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', credits: 'x0.11 credits' },
+        { id: 'cheap-model', name: 'Cheap Model', credits: 'x0.05 credits' },
+        { id: 'expensive-model', name: 'Expensive Model', credits: 'x0.80 credits' },
+      ]))
+    }))
+
+    const ctx = await boot()
+    // Default policy: free, DeepSeek, and strictly cheaper than DeepSeek stay
+    // visible; the expensive row is hidden without the user touching anything.
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels('workbuddy')).map(model => model.id))
+        .toEqual(['free-model', 'deepseek-v4.1-flash', 'cheap-model'])
+    })
+
+    const routes = FakeWebServer.current!.routes
+    const server = await serve(routes)
+    const get = async (path: string) => JSON.parse((await (await fetch(`http://127.0.0.1:${server.port}${path}`, { headers: { host: `127.0.0.1:${server.port}` } })).text()))
+    const post = async (path: string, key: string, body: unknown) =>
+      await fetch(`http://127.0.0.1:${server.port}${path}`, {
+        method: 'POST',
+        headers: { host: `127.0.0.1:${server.port}`, 'content-type': 'application/json', 'x-workbuddy-probe-key': key },
+        body: JSON.stringify(body),
+      })
+
+    const before = await get('/plugins/dsh-workbuddy-connect/status')
+    expect(before.visibility.disabled).toEqual(['expensive-model'])
+    const key = before.probeKey as string
+    const account = before.visibility.account as string
+
+    // Showing the default-hidden model snapshots the default list into an
+    // explicit empty list, so every row is now visible.
+    const shown = await post('/plugins/dsh-workbuddy-connect/probe', key, {
+      action: 'set-model-visibility', model: 'expensive-model', visible: true, account,
+    })
+    expect(await shown.json()).toMatchObject({ state: 'updated' })
+    expect((await ctx.llm.listModels('workbuddy')).map(model => model.id))
+      .toEqual(['free-model', 'deepseek-v4.1-flash', 'cheap-model', 'expensive-model'])
+    expect((await get('/plugins/dsh-workbuddy-connect/status')).visibility.disabled).toEqual([])
+
+    // Hiding a free row afterwards edits that explicit list; the expensive row
+    // stays visible because the policy is no longer re-applied.
+    const hidden = await post('/plugins/dsh-workbuddy-connect/probe', key, {
+      action: 'set-model-visibility', model: 'free-model', visible: false, account,
+    })
+    expect(await hidden.json()).toMatchObject({ state: 'updated' })
+    expect((await ctx.llm.listModels('workbuddy')).map(model => model.id))
+      .toEqual(['deepseek-v4.1-flash', 'cheap-model', 'expensive-model'])
+  })
+
   it('keeps the fallback roster and retries after a failed fetch', async () => {
     const root = await tempDir()
     const cnFile = join(root, 'cn.info')
@@ -169,8 +251,13 @@ describe('catalog lifecycle', () => {
       expect(attempts).toBeGreaterThanOrEqual(1)
     })
     // The failed fetch leaves the per-variant fallback serving: the group is
-    // visible and usable rather than empty.
-    expect((await ctx.llm.listModels('workbuddy')).map(model => model.id)).toContain('minimax-m3-pay')
+    // visible and usable rather than empty. The default visibility policy still
+    // applies, so a cheap/free fallback row (DeepSeek, free `hy3`) is listed
+    // while an expensive one stays hidden until the user opts in.
+    const fallbackIds = (await ctx.llm.listModels('workbuddy')).map(model => model.id)
+    expect(fallbackIds).toContain('deepseek-v4.1-flash')
+    expect(fallbackIds).toContain('hy3')
+    expect(fallbackIds).not.toContain('glm-5.3')
 
     // Without the retry this stayed on the fallback list until a manual
     // refresh — a startup network blip should not require user action.
@@ -357,7 +444,10 @@ describe('catalog lifecycle', () => {
     expect(String(after.catalog.error)).toMatch(/503|upstream/i)
     const serving = (await ctx.llm.listModels('workbuddy')).map(model => model.id)
     expect(serving).not.toContain('acct-a-model')
-    expect(serving).toContain('minimax-m3-pay')
+    // The fallback roster is serving under the default visibility policy: a
+    // cheap/free row is listed, an expensive one stays hidden.
+    expect(serving).toContain('deepseek-v4.1-flash')
+    expect(serving).not.toContain('minimax-m3-pay')
 
     // Recovery: the same manual action once the upstream answers again.
     failCatalog = false
@@ -449,7 +539,8 @@ describe('identity changes during catalog loading', () => {
     await vi.waitFor(async () => {
       const ids = (await ctx.llm.listModels('workbuddy')).map(model => model.id)
       expect(ids).not.toContain('account-a-model')
-      expect(ids).toContain('minimax-m3-pay')
+      // Fallback under the default visibility policy: a free/cheap row shows.
+      expect(ids).toContain('hy3')
     })
   }, 45_000)
 

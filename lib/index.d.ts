@@ -1756,11 +1756,20 @@ declare class WorkBuddyCatalogStore {
  * Per-account model-visibility preferences: which models the signed-in account
  * has hidden from the DSH model picker (issue #36).
  *
- * A disabled *list*, deliberately not an enabled whitelist: a new account and a
- * model the upstream adds both start visible, and an id that temporarily
- * disappears from the catalog is kept — when the model returns it stays hidden
- * until this account says otherwise. Entries are also kept across sign-outs, so
- * returning to an account restores exactly what it left.
+ * An absent account entry means "no preference yet": the plugin applies its
+ * default policy (free models, DeepSeek, and models cheaper than DeepSeek stay
+ * visible — see `visibility-defaults.ts`), re-evaluated against the catalog
+ * currently being served. Once the account has an explicit entry — even one
+ * with an empty `disabled` list, meaning "show everything" — that saved list is
+ * authoritative and catalog changes never override it. A model the upstream
+ * adds starts visible for an explicit account, and an id that temporarily
+ * disappears from the catalog is kept so it stays hidden when it returns.
+ * Entries are also kept across sign-outs, so returning to an account restores
+ * exactly what it left.
+ *
+ * A disabled *list*, deliberately not an enabled whitelist: the stored state
+ * is only the user's own deviations from visibility, and an id the upstream
+ * drops is not silently forgotten.
  *
  * One file per variant (the two endpoints share model ids but never
  * preferences), keyed by the same `uid:enterpriseId` identity the saved
@@ -1794,7 +1803,8 @@ interface WorkBuddyVisibilityStoreOptions {
  * Unlike the saved-catalog store, a failed *write* propagates: the caller
  * reports it to the user rather than answering "hidden" for a preference that
  * did not persist. Reads stay forgiving — a corrupt or unreadable file is
- * "nothing hidden", which only ever shows models the account can still pick.
+ * treated as "no saved entry", which falls back to the default policy rather
+ * than throwing.
  */
 declare class WorkBuddyVisibilityStore {
   private readonly path;
@@ -1803,20 +1813,56 @@ declare class WorkBuddyVisibilityStore {
   /** Resolved state-file path, for the CLI and tests. */
   filePath(): string;
   private load;
+  /** Whether this account has an explicit saved list (even an empty one). */
+  has(account: string): boolean;
   /** The model ids one account has hidden; empty when it never hid any. */
   disabled(account: string): readonly string[];
   /**
    * Show or hide one model for one account, persisting before committing.
    *
-   * Re-enabling (showing) the last hidden model removes the account's entry
-   * entirely — an absent entry and an empty list mean the same thing
-   * (everything visible), and the file should not accumulate empty buckets.
-   * Throws when the write fails, leaving the in-memory state untouched so a
-   * re-read cannot lie about what was persisted.
+   * The first write for an account starts from `baseDisabled` — the default
+   * policy computed for the catalog in effect — so a user's first toggle
+   * records a full explicit list rather than discarding the models the policy
+   * was already hiding. Later writes ignore `baseDisabled` and edit the saved
+   * list. Showing the last hidden model keeps an explicit empty entry: an
+   * absent entry would fall back to the default policy and re-hide models the
+   * user just chose to show. Throws when the write fails, leaving the
+   * in-memory state untouched so a re-read cannot lie about what was persisted.
    */
-  setVisible(account: string, model: string, visible: boolean): void;
+  setVisible(account: string, model: string, visible: boolean, baseDisabled?: readonly string[]): void;
   private persist;
 }
+//#endregion
+//#region src/visibility-defaults.d.ts
+/** The subset of a catalog row this policy reads. */
+type WorkBuddyRatedModel = Pick<WorkBuddyModelInfo, 'id' | 'name' | 'billing'>;
+/**
+ * Parse a model's credits multiplier into a number.
+ *
+ * Accepts the display spellings the catalog uses (`x0.11`, `x0.11 credits`,
+ * `0.11`) and returns `undefined` when no finite number can be read, so an
+ * absent or malformed rate is never mistaken for free.
+ */
+declare function modelCreditsRate(model: Pick<WorkBuddyModelInfo, 'billing'>): number | undefined;
+/** Whether a model belongs to the DeepSeek family (by id or display name). */
+declare function isDeepSeekModel(model: Pick<WorkBuddyModelInfo, 'id' | 'name'>): boolean;
+/** Whether a model costs nothing right now (flagged free or rated `x0.00`). */
+declare function isFreeModel(model: Pick<WorkBuddyModelInfo, 'billing'>): boolean;
+/**
+ * The price a model must beat to count as "cheaper than DeepSeek": the lowest
+ * positive rate among the catalog's DeepSeek models, or `undefined` when the
+ * catalog has no priced DeepSeek row to anchor the comparison.
+ */
+declare function deepSeekReferenceRate(models: readonly WorkBuddyRatedModel[]): number | undefined;
+/**
+ * Model ids hidden under the default policy: everything that is neither free,
+ * nor DeepSeek, nor priced strictly below the DeepSeek reference rate.
+ *
+ * A model whose rate cannot be read is hidden once a reference exists: its
+ * price cannot be shown to be lower than DeepSeek's. Returns an empty list
+ * when no DeepSeek reference rate is available (fail open).
+ */
+declare function defaultHiddenModelIds(models: readonly WorkBuddyRatedModel[]): string[];
 //#endregion
 //#region src/probe-service.d.ts
 /** What the caller learns about a completed probe. */
@@ -2043,4 +2089,4 @@ declare function visibilityAccountOf(credential: Pick<WorkBuddyCredential, 'uid'
  */
 declare function apply(ctx: Context, config: Config): void;
 //#endregion
-export { AI_VARIANT, type AppVersionInfo, CN_APP_VERSION_FILENAME, CN_VARIANT, type ChatIdentity, Config, FALLBACK_CN_APP_VERSION, FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, PROBE_EFFORT_CANDIDATES, type ProbeAttempt, type ProbeOutcome, type ProbeSender, type ResolveChatIdentityOptions, type UpstreamErrorKind, WORKBUDDY_AI_SETTINGS_NS, WORKBUDDY_APP_VERSION_FILENAME, WORKBUDDY_AUTH_FILENAME, WORKBUDDY_AUTH_FILE_ENV, WORKBUDDY_CATALOG_FILENAME, WORKBUDDY_HOST_HEARTBEAT_FILENAME, WORKBUDDY_PROBE_FILENAME, WORKBUDDY_PROVIDER, WORKBUDDY_SETTINGS_NS, WORKBUDDY_STREAM_IDLE_TIMEOUT_MS, WORKBUDDY_VARIANTS, WORKBUDDY_VISIBILITY_FILENAME, type WorkBuddyAdapter, type WorkBuddyAppVersionSource, type WorkBuddyAuthStatus, WorkBuddyCatalog, type WorkBuddyCatalogFetch, WorkBuddyCatalogStore, type WorkBuddyChatResult, type WorkBuddyCredential, WorkBuddyCredentialStore, type WorkBuddyCredits, type WorkBuddyEffort, type WorkBuddyHostHeartbeat, type WorkBuddyModelBilling, type WorkBuddyModelInfo, type WorkBuddyModelReasoning, type WorkBuddyProbeRecord, WorkBuddyProbeService, type WorkBuddyProbeStatus, WorkBuddyProbeStore, type WorkBuddyProbeValidation, type WorkBuddyPromotion, type WorkBuddyRefreshOutcome, type WorkBuddyShim, WorkBuddyUpstreamClient, type WorkBuddyUpstreamModel, type WorkBuddyVariant, WorkBuddyVisibilityStore, appUserAgent, apply, chatUserAgent, classifyUpstreamError, clearHostHeartbeat, createWorkBuddyAdapter, createWorkBuddyShim, defaultDesktopAuthCandidates, defaultDesktopAuthPath, desktopAuthCandidatesFor, fallbackChatIdentity, fingerprintModel, inject, installedAppVersion, isHeartbeatProcessAlive, modelWithCurrentPromotion, name, normalizeCredits, parseModelCatalog, parseWorkBuddyAuth, prepareChatBody, prepareCnChatBody, prepareInternationalChatBody, probeModel, processStartTimeMs, randomSentinel, readBundleVersion, readCliVersion, readHostHeartbeat, regionOf, resolveAppVersion, resolveChatIdentity, validAppVersion, validCliVersion, variantFor, visibilityAccountOf, workbuddyCatalogPath, workbuddyHostHeartbeatPath, workbuddyOwnAuthPath, workbuddyProbePath, workbuddyVisibilityPath };
+export { AI_VARIANT, type AppVersionInfo, CN_APP_VERSION_FILENAME, CN_VARIANT, type ChatIdentity, Config, FALLBACK_CN_APP_VERSION, FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, PROBE_EFFORT_CANDIDATES, type ProbeAttempt, type ProbeOutcome, type ProbeSender, type ResolveChatIdentityOptions, type UpstreamErrorKind, WORKBUDDY_AI_SETTINGS_NS, WORKBUDDY_APP_VERSION_FILENAME, WORKBUDDY_AUTH_FILENAME, WORKBUDDY_AUTH_FILE_ENV, WORKBUDDY_CATALOG_FILENAME, WORKBUDDY_HOST_HEARTBEAT_FILENAME, WORKBUDDY_PROBE_FILENAME, WORKBUDDY_PROVIDER, WORKBUDDY_SETTINGS_NS, WORKBUDDY_STREAM_IDLE_TIMEOUT_MS, WORKBUDDY_VARIANTS, WORKBUDDY_VISIBILITY_FILENAME, type WorkBuddyAdapter, type WorkBuddyAppVersionSource, type WorkBuddyAuthStatus, WorkBuddyCatalog, type WorkBuddyCatalogFetch, WorkBuddyCatalogStore, type WorkBuddyChatResult, type WorkBuddyCredential, WorkBuddyCredentialStore, type WorkBuddyCredits, type WorkBuddyEffort, type WorkBuddyHostHeartbeat, type WorkBuddyModelBilling, type WorkBuddyModelInfo, type WorkBuddyModelReasoning, type WorkBuddyProbeRecord, WorkBuddyProbeService, type WorkBuddyProbeStatus, WorkBuddyProbeStore, type WorkBuddyProbeValidation, type WorkBuddyPromotion, type WorkBuddyRefreshOutcome, type WorkBuddyShim, WorkBuddyUpstreamClient, type WorkBuddyUpstreamModel, type WorkBuddyVariant, WorkBuddyVisibilityStore, appUserAgent, apply, chatUserAgent, classifyUpstreamError, clearHostHeartbeat, createWorkBuddyAdapter, createWorkBuddyShim, deepSeekReferenceRate, defaultDesktopAuthCandidates, defaultDesktopAuthPath, defaultHiddenModelIds, desktopAuthCandidatesFor, fallbackChatIdentity, fingerprintModel, inject, installedAppVersion, isDeepSeekModel, isFreeModel, isHeartbeatProcessAlive, modelCreditsRate, modelWithCurrentPromotion, name, normalizeCredits, parseModelCatalog, parseWorkBuddyAuth, prepareChatBody, prepareCnChatBody, prepareInternationalChatBody, probeModel, processStartTimeMs, randomSentinel, readBundleVersion, readCliVersion, readHostHeartbeat, regionOf, resolveAppVersion, resolveChatIdentity, validAppVersion, validCliVersion, variantFor, visibilityAccountOf, workbuddyCatalogPath, workbuddyHostHeartbeatPath, workbuddyOwnAuthPath, workbuddyProbePath, workbuddyVisibilityPath };

@@ -35,6 +35,20 @@ function credentialDocument(domain: string): string {
   })
 }
 
+/**
+ * Save an explicit all-visible list for the fixture account, so tests that
+ * assert the compiled-in fallback roster see every row regardless of the
+ * default visibility policy (free / DeepSeek / cheaper-than-DeepSeek only).
+ */
+async function showEveryFallbackModel(home: string, ...filenames: string[]): Promise<void> {
+  for (const filename of filenames) {
+    await writeFile(join(home, filename), JSON.stringify({
+      version: 1,
+      accounts: { 'uid-1:ent-1': { account: 'uid-1:ent-1', disabled: [], updatedAtMs: 0 } },
+    }))
+  }
+}
+
 afterEach(async () => {
   await context?.fiber.dispose()
   context = undefined
@@ -139,6 +153,10 @@ describe('WorkBuddy Host settings integration', () => {
     const cnFile = join(root, 'cn.info')
     await writeFile(cnFile, credentialDocument('copilot.tencent.com'))
     vi.stubEnv('WORKBUDDY_AUTH_FILE', cnFile)
+    // These cases pin the full compiled-in fallback roster (rates, windows,
+    // declared efforts), so opt the fixture account into showing every model
+    // rather than letting the default visibility policy filter expensive rows.
+    await showEveryFallbackModel(root, '.workbuddy-model-visibility.json')
     // Signing in would otherwise make this case perform a real request to the CN
     // catalog endpoint. These tests must not touch the network, and the roster
     // asserted below is the compiled-in fallback, so the fetch is stubbed to
@@ -252,6 +270,10 @@ describe('WorkBuddy Host settings integration', () => {
     await writeFile(aiFile, credentialDocument('www.workbuddy.ai'))
     vi.stubEnv('WORKBUDDY_AUTH_FILE', cnFile)
     vi.stubEnv('WORKBUDDY_AI_AUTH_FILE', aiFile)
+    // This case compares the two compiled-in fallback rosters row by row;
+    // opt the fixture account into showing every model on both variants so the
+    // default visibility policy does not filter expensive rows out of the list.
+    await showEveryFallbackModel(root, '.workbuddy-model-visibility.json', '.workbuddy-ai-model-visibility.json')
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline in tests') }))
 
     const ctx = new Context()
