@@ -1195,7 +1195,12 @@ function parseWindowsUninstallJson(output: string): string | undefined {
     }
     // The default path is the ordinary case and costs one stat; discovery is
     // reserved for the installations the default misses.
-    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) return this.defaultPath
+    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) {
+      // The measured CN default may also be a versioned-layout launcher in
+      // newer installs; prefer the real Electron binary behind it.
+      const versioned = resolveVersionedWindowsElectron(this.defaultPath, this.product.windows.exeBasename)
+      return versioned ?? this.defaultPath
+    }
     // A previously discovered path is re-checked rather than trusted: the app
     // may have been moved or removed since, and a stale path must not win.
     if (this.discoveredPath !== undefined) {
@@ -1539,6 +1544,108 @@ interface WindowsCandidateInspection {
 }
 
 /**
+ * Check the known Electron layout at one candidate path: a real executable
+ * beside a `version` file (the Electron version) and `resources/app.asar`.
+ * `'reject'` is a decidable exclusion; `'unresolved'` is reserved for errors
+ * that prevent checking.
+ */
+function inspectWindowsElectronLayout(electronPath: string): 'ok' | 'reject' | 'unresolved' {
+  let binaryStat
+  try {
+    binaryStat = statSync(electronPath)
+  } catch (error: unknown) {
+    return isENOENT(error) ? 'reject' : 'unresolved'
+  }
+  if (!binaryStat.isFile()) return 'reject'
+  try {
+    accessSync(electronPath, constants.X_OK)
+  } catch (error: unknown) {
+    return isENOENT(error) ? 'reject' : 'unresolved'
+  }
+
+  const installRoot = dirname(electronPath)
+  let version: string
+  try {
+    version = readFileSync(join(installRoot, 'version'), 'utf8').trim()
+  } catch (error: unknown) {
+    return isENOENT(error) ? 'reject' : 'unresolved'
+  }
+  if (!WINDOWS_ELECTRON_VERSION_PATTERN.test(version)) return 'reject'
+
+  try {
+    // The archive path must not go through fs.stat: under an Electron host,
+    // asar interception stats app.asar as a directory (isFile() false, size
+    // 0), which deterministically excluded every registry candidate (#66).
+    // Listing the real resources directory is asar-independent — identical
+    // on plain Node and inside Electron.
+    if (!readdirSync(join(installRoot, 'resources')).includes('app.asar')) return 'reject'
+  } catch (error: unknown) {
+    return isENOENT(error) ? 'reject' : 'unresolved'
+  }
+  return 'ok'
+}
+
+/** Numeric sort key for a `versions/<name>` directory name such as `5.13.2`. */
+function windowsVersionKey(name: string): number[] {
+  return name.split(/[.+-]/u).map(part => {
+    const parsed = Number.parseInt(part, 10)
+    return Number.isFinite(parsed) ? parsed : 0
+  })
+}
+
+function compareWindowsVersionKeys(left: readonly number[], right: readonly number[]): number {
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
+
+/**
+ * WorkBuddy 5.13+ installs through a launcher executable beside a `versions/`
+ * directory, where the real Electron binary lives at
+ * `versions/<version>/<stem>-app.exe` (e.g. `WorkBuddy-app.exe` for the CN
+ * app, `WorkBuddyAI-app.exe` for the international one). The launcher itself
+ * has no `version` file or `resources/app.asar`, so it fails the layout check
+ * even though its basename matches. Resolve such a launcher to the highest
+ * versioned Electron binary that carries the expected layout; return
+ * `undefined` when the path is not a launcher of that shape.
+ */
+function resolveVersionedWindowsElectron(candidatePath: string, exeBasename: string): string | undefined {
+  const stem = exeBasename.replace(/\.exe$/iu, '')
+  if (basename(candidatePath).toLowerCase() !== exeBasename) return undefined
+  const versionsDir = join(dirname(candidatePath), 'versions')
+  let entries: string[]
+  try {
+    entries = readdirSync(versionsDir)
+  } catch {
+    return undefined
+  }
+  const candidates: { path: string, key: number[] }[] = []
+  const expected = `${stem}-app.exe`
+  for (const name of entries) {
+    const versionDir = join(versionsDir, name)
+    let files: string[]
+    try {
+      files = readdirSync(versionDir)
+    } catch {
+      continue
+    }
+    // Windows paths are case-insensitive; keep the on-disk spelling so
+    // diagnostics and identity comparisons show the real binary path.
+    const match = files.find(file => file.toLowerCase() === expected)
+    if (match === undefined) continue
+    const versioned = join(versionDir, match)
+    if (inspectWindowsElectronLayout(versioned) === 'ok') {
+      candidates.push({ path: versioned, key: windowsVersionKey(name) })
+    }
+  }
+  if (candidates.length === 0) return undefined
+  candidates.sort((left, right) => compareWindowsVersionKeys(right.key, left.key))
+  return candidates[0]!.path
+}
+
+/**
  * Validate the known Windows layout for the product's exe. `undefined` is a
  * decidable exclusion; `unresolved` is reserved for errors that prevent
  * checking.
@@ -1548,48 +1655,35 @@ function inspectWindowsElectronCandidate(
   platform: NodeJS.Platform,
   exeBasename: string,
 ): WindowsCandidateInspection | 'unresolved' | undefined {
-  if (platform !== 'win32' || basename(electronPath).toLowerCase() !== exeBasename) return undefined
-  let binaryStat
-  try {
-    binaryStat = statSync(electronPath)
-  } catch (error: unknown) {
-    return isENOENT(error) ? undefined : 'unresolved'
-  }
-  if (!binaryStat.isFile()) return undefined
-  try {
-    accessSync(electronPath, constants.X_OK)
-  } catch (error: unknown) {
-    return isENOENT(error) ? undefined : 'unresolved'
-  }
+  if (platform !== 'win32') return undefined
+  const lowerBasename = basename(electronPath).toLowerCase()
+  const stem = exeBasename.replace(/\.exe$/iu, '')
+  const isLauncherName = lowerBasename === exeBasename
+  const isVersionedName = lowerBasename === `${stem}-app.exe`
+  if (!isLauncherName && !isVersionedName) return undefined
 
-  const installRoot = dirname(electronPath)
-  let version: string
-  try {
-    version = readFileSync(join(installRoot, 'version'), 'utf8').trim()
-  } catch (error: unknown) {
-    return isENOENT(error) ? undefined : 'unresolved'
+  let resolvedPath = electronPath
+  let layout = inspectWindowsElectronLayout(resolvedPath)
+  if (layout === 'unresolved') return 'unresolved'
+  if (layout !== 'ok' && isLauncherName) {
+    // A launcher beside a `versions/` directory is the versioned layout;
+    // otherwise the candidate is simply not an Electron binary.
+    const versioned = resolveVersionedWindowsElectron(resolvedPath, exeBasename)
+    if (versioned !== undefined) {
+      resolvedPath = versioned
+      layout = 'ok'
+    }
   }
-  if (!WINDOWS_ELECTRON_VERSION_PATTERN.test(version)) return undefined
-
-  try {
-    // The archive path must not go through fs.stat: under an Electron host,
-    // asar interception stats app.asar as a directory (isFile() false, size
-    // 0), which deterministically excluded every registry candidate (#66).
-    // Listing the real resources directory is asar-independent — identical
-    // on plain Node and inside Electron.
-    if (!readdirSync(join(installRoot, 'resources')).includes('app.asar')) return undefined
-  } catch (error: unknown) {
-    return isENOENT(error) ? undefined : 'unresolved'
-  }
+  if (layout !== 'ok') return undefined
 
   let identity: string
   try {
-    identity = realpathSync(electronPath)
+    identity = realpathSync(resolvedPath)
   } catch (error: unknown) {
     return isENOENT(error) ? undefined : 'unresolved'
   }
   return {
-    electronPath,
+    electronPath: resolvedPath,
     // Windows paths are case-insensitive even when a registry entry preserved
     // a different casing from the filesystem spelling.
     identity: platform === 'win32' ? identity.toLowerCase() : identity,

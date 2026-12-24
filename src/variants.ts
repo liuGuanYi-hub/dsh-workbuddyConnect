@@ -39,6 +39,14 @@ export interface WorkBuddyVariant {
    * unknown id stays on the CN profile, the store's other legacy default.
    */
   electron?: WorkBuddyElectronProduct
+  /**
+   * Per-product config directory under the user's home where newer desktop
+   * builds (5.13+) keep their `auth/<desktopFilename>` file, e.g. `.workbuddy`
+   * for the CN app and `.workbuddy-ai` for the international one. Optional so
+   * externally constructed descriptors stay source-compatible; omitted values
+   * fall back by region.
+   */
+  configDirName?: string
   /** Basename of the desktop app's own auth file in the shared auth directory. */
   desktopFilename: string
   /** Basename of the plugin-owned credential copy under `$DSH_HOME`. */
@@ -141,6 +149,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
         defaultPathSegments: ['Programs', 'WorkBuddy', 'WorkBuddy.exe'],
       },
     },
+    configDirName: '.workbuddy',
     desktopFilename: 'workbuddy-desktop.info',
     ownFilename: '.workbuddy-auth.json',
     probeFilename: '.workbuddy-probe.json',
@@ -173,6 +182,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
         exeBasename: 'workbuddyai.exe',
       },
     },
+    configDirName: '.workbuddy-ai',
     desktopFilename: 'workbuddy-desktop-ai.info',
     ownFilename: '.workbuddy-ai-auth.json',
     probeFilename: '.workbuddy-ai-probe.json',

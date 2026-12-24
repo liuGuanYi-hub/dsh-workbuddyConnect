@@ -682,6 +682,14 @@ interface WorkBuddyVariant {
    * unknown id stays on the CN profile, the store's other legacy default.
    */
   electron?: WorkBuddyElectronProduct;
+  /**
+   * Per-product config directory under the user's home where newer desktop
+   * builds (5.13+) keep their `auth/<desktopFilename>` file, e.g. `.workbuddy`
+   * for the CN app and `.workbuddy-ai` for the international one. Optional so
+   * externally constructed descriptors stay source-compatible; omitted values
+   * fall back by region.
+   */
+  configDirName?: string;
   /** Basename of the desktop app's own auth file in the shared auth directory. */
   desktopFilename: string;
   /** Basename of the plugin-owned credential copy under `$DSH_HOME`. */
@@ -1151,9 +1159,12 @@ declare function defaultDesktopAuthCandidates(): string[];
 /**
  * The platform-default candidates for one variant, in probe order.
  *
- * Both apps write into the *same* shared `CodeBuddyExtension` auth directory
- * and differ only in the file's basename, so the per-platform ordering above
- * is reused verbatim and just the filename is swapped.
+ * Newer desktop builds (5.13+) moved the sign-in file to a per-product
+ * directory under the user's home (`~/.workbuddy/auth/` for the CN app,
+ * `~/.workbuddy-ai/auth/` for the international one), so that location is
+ * probed first. Older builds still write into the shared
+ * `CodeBuddyExtension` auth directory; those paths follow in the order above
+ * with only the basename swapped.
  */
 declare function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[];
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */

@@ -13,7 +13,7 @@
 ```text
 请帮我安装并验证 DSH（DeepSeek Harness）插件 dsh-workbuddy-connect（项目地址：https://github.com/corrinehu/dsh-workbuddy-connect）：
 先阅读项目 README，确认我实际使用的界面（Web / Desktop / TUI）与 DSH 内核版本，桌面版以 App 内置核心为准，不要用独立 CLI 的版本代替；
-再按版本对应关系选择插件版本（0.3.0-rc.2→0.7.8-fork.9、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
+再按版本对应关系选择插件版本（0.3.0-rc.2→0.7.8-fork.10、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
 任何本地文件或配置改动，先征得我同意并做好备份；
 装完后验证模型选择器里出现 WorkBuddy 分组，并陪我完成一次简短对话；
 若 Desktop 安装仍因 generation 校验失败（如 @types/retry 误报），请如实报告、参照上游 dataelement/dsh-desktop#688，并建议我改用独立的 Web / TUI，不要修改依赖包或绕过校验。
@@ -23,7 +23,7 @@
 
 | DSH 内核 | 推荐插件版 |
 |---|---|
-| 0.3.0-rc.2 | **0.7.8-fork.9**（本 fork 的本地构建，见「版本兼容与历史版本」） |
+| 0.3.0-rc.2 | **0.7.8-fork.10**（本 fork 的本地构建，见「版本兼容与历史版本」） |
 | 0.2.1-rc.2 / rc.1 | 0.7.8-fork.8（本 fork 历史构建） |
 | 0.2.0-rc.2 | 0.7.6（npm latest） |
 | 0.2.0-rc.1 | 0.7.0 |
@@ -146,7 +146,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 | DSH 内核 | 推荐插件版 | 注意事项 |
 |---|---|---|
-| `0.3.0-rc.2` | `0.7.8-fork.9`（本 fork） | 适配 DSH 0.3.0-rc.2：七个 DSH 服务 peer 放宽到 `^0.3.0-rc.2`，cordis / schemastery 跟到 4.2 / 3.20，pi-ai 固定 `1.9.0`；同步 0.3.0 的图像预算字段、`ReasoningEffortId` 导出路径与客户端类型变化，fork 功能全部保留。 |
+| `0.3.0-rc.2` | `0.7.8-fork.10`（本 fork） | 适配 DSH 0.3.0-rc.2：七个 DSH 服务 peer 放宽到 `^0.3.0-rc.2`，cordis / schemastery 跟到 4.2 / 3.20，pi-ai 固定 `1.9.0`；同步 0.3.0 的图像预算字段、`ReasoningEffortId` 导出路径与客户端类型变化，fork 功能全部保留。 |
 | `0.2.1-rc.2` | `0.7.8-fork.8`（本 fork 历史构建） | 本仓库的 fork 构建：上游 0.7.8 的全部功能 + 多账号/重命名/额度检测/自动切换账号 + 国内版渠道指纹改写，依赖用 caret 放宽到 `^0.2.1-rc.1`（同时兼容 rc.1 与 rc.2）。上游 0.7.8 把 peer 精确钉在 `0.2.1-rc.2`，换一个 rc 就会判不兼容，所以本 fork 继续用放宽写法。 |
 | `0.2.1-rc.1` | `0.7.8-fork.8`（本 fork） | 同上，同一构建同时兼容 rc.1 与 rc.2。 |
 | `0.2.0-rc.2` | `0.7.6`（npm） | 修复企业账号模型目录缺项与国际版对话被渠道校验拦截，勿停留在有注册表回归的 0.7.2。 |
@@ -157,6 +157,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 历次更新（完整记录见 [releases](https://github.com/corrinehu/dsh-workbuddy-connect/releases)）：
 
+- **0.7.8-fork.10**（本 fork）：**兼容 WorkBuddy 5.13+ 的新版安装与登录布局**。新版桌面 App 把登录文件迁到按产品分开的目录（国内版 `~/.workbuddy/auth/workbuddy-desktop.info`、国际版 `~/.workbuddy-ai/auth/workbuddy-desktop-ai.info`），真正的 Electron 本体放在 `versions/<版本>/<产品>-app.exe`（如 `WorkBuddy-app.exe` / `WorkBuddyAI-app.exe`），外层 exe 只是启动器；旧版发现逻辑只认 `CodeBuddyExtension` 凭据目录和旧布局，导致国内版卡片显示「未登录」、国际版报 `did not match the expected app layout`。本版把新凭据目录加入探测顺序，并能从启动器解析到 `versions/` 下最高版本、布局完整的 Electron 本体（注册表直接指向版本化 exe 也接受）；`WORKBUDDY_AUTH_FILE` / `WORKBUDDY_ELECTRON_BIN`（国际版 `WORKBUDDY_AI_AUTH_FILE` / `WORKBUDDY_AI_ELECTRON_BIN`）显式覆盖仍然可用。
 - **0.7.8-fork.9**（本 fork）：**适配 DSH 0.3.0-rc.2 一代内核**。DSH 0.3.0 把 `@deepseek-ai/dsh-*` 升到 `0.3.0-rc.2`、cordis 升到 4.2、schemastery 升到 3.20、pi-ai 升到 `1.9.0`，而上游 0.7.8 的 peer 仍写在 `^0.2.1-rc.1`，插件面板因此报「与 DSH 0.3.0-rc.2 不兼容，运行它可能导致崩溃或数据丢失」。本版把七个 DSH 服务 peer 放宽到 `^0.3.0-rc.2`、cordis / schemastery 跟随到 `^4.2.0` / `^3.20.0`，pi-ai 固定 `1.9.0`；同时适配 `ResolvedPiAiProviderProfile` 新增的 `maxRequestImages` / `imageOffloadCountQuantum` / `requestImageBudgetCount` / `maxImageBytes` 字段、`ReasoningEffortId` 改从 `@deepseek-ai/dsh-llm` 根入口导出，以及 0.3.0 移除 `dsh-client-ui-settings-plugins` 后的纯类型引用（`settings.plugin.item` 仅作旧宿主镜像保留）。多账号切换与重命名、额度检测、每日签到、自动切换账号与国内版渠道改写等 fork 功能未动。
 - **0.7.8-fork.8**（本 fork）：**修复国内版 400「请求被拦截」（code 11128）再次出现**。这次既不是请求头也不是客户端版本：实测补上官方 5.9.3 的全套网关头（`x-codebuddy-request`、`X-Request-ID`、`X-Agent-Intent`、`X-Agent-Runtime`、`X-Private-Data`、`b3`/`traceparent` 家族）仍是 400，把 UA/`X-IDE-Version` 换成真实的 `5.9.3 + CLI/2.165.0` 仍是 400；而只带 `Authorization` 的最小请求配官方措辞能拿到 200，插件的头配中性 system 也能拿到 200 —— 判定点仍在 system 文本。与 10-23 不同的是**已经没有单句 needle**：二分把失败段落缩到「`@` 提及 + `workspace root` + `the user explicitly referenced`」这一对句子，但任意去掉其中一项就恢复 200，说明网关是对多项特征累计打分、超过阈值才拦。本版把这三项特征一起改写（`@`→`at-sign`、`workspace root`→`project root`、`explicitly referenced`→`named`），保留语义、给下一次提示词变动留出余量；工具定义、历史消息、国际版路径一律不动。同时修掉一个诊断盲点：`workbuddy-last-failure.json` 过去落的是改写前的 body，看到的是已经被改写掉的指纹，现在落的是真正发出去的线上 body 并带 `region`。
 - **0.7.8-fork.6**（本 fork）：**修复国内版 kimi 等模型 400 `Invalid request parameters`（code 11133）**。抓到真实失败 body 后定位：拒收来自模型提供方（`extError: the request parameters were rejected by the model provider`），元凶是单个 MCP 工具 `mcp__rea__compare_web_captures` 的参数 schema 有 152 KB；同族 28/27/24/21 KB 的工具都正常，截短描述无效、参数换成空对象即 200。本版在 `prepareCnChatBody` 内加了单工具 schema 上限（64 KB）：超限的工具保留名字与描述、参数换成宽松对象并注明已省略，请求不再被整体拒绝。同时 fork.5 起，任何非 2xx 都会把实际发出的 body 落到 `$DSH_HOME/workbuddy-last-failure.json`，供下次同类问题直接取证据。

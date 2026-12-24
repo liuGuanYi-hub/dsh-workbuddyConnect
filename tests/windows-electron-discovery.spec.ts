@@ -475,3 +475,58 @@ describe('Windows priority, cache, and explicit paths', () => {
     expect(calls).toHaveLength(6)
   })
 })
+
+describe('Windows versioned launcher layout (5.13+)', () => {
+  async function versionedInstall(product: 'WorkBuddy' | 'WorkBuddyAI', versions: readonly string[] = ['5.13.2']) {
+    const installRoot = join(root, `${product}-versioned`)
+    const launcher = join(installRoot, `${product}.exe`)
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcher, 'launcher', { mode: 0o755 })
+    let newest: string | undefined
+    for (const version of versions) {
+      const dir = join(installRoot, 'versions', version)
+      await mkdir(join(dir, 'resources'), { recursive: true })
+      const exe = join(dir, `${product}-app.exe`)
+      await writeFile(exe, '#!/bin/sh\n', { mode: 0o755 })
+      await writeFile(join(dir, 'version'), '37.10.3-47')
+      await writeFile(join(dir, 'resources', 'app.asar'), '')
+      newest = exe
+    }
+    return { launcher, newest: newest! }
+  }
+
+  it('resolves a CN launcher to the versioned Electron binary', async () => {
+    const { launcher, newest } = await versionedInstall('WorkBuddy')
+    const keyProvider = provider(fakeWindowsTools(registryOutput([{ name: 'WorkBuddy 5.13.2', icon: `"${launcher},0"` }])))
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(newest)
+  })
+
+  it('resolves an international launcher to its own versioned Electron binary', async () => {
+    const { launcher, newest } = await versionedInstall('WorkBuddyAI', ['5.12.5'])
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(AI_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools(registryOutput([{ name: 'WorkBuddy AI 5.12.5', icon: `"${launcher},0"` }])),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(newest)
+  })
+
+  it('accepts a registry record pointing directly at the versioned app exe', async () => {
+    const { newest } = await versionedInstall('WorkBuddy')
+    const keyProvider = provider(fakeWindowsTools(registryOutput([{ name: 'WorkBuddy 5.13.2', icon: `"${newest},0"` }])))
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(newest)
+  })
+
+  it('picks the highest versioned binary that carries the layout', async () => {
+    const { launcher, newest } = await versionedInstall('WorkBuddy', ['5.12.0', '5.13.2', '5.13.10'])
+    expect(newest.endsWith(join('5.13.10', 'WorkBuddy-app.exe'))).toBe(true)
+    const keyProvider = provider(fakeWindowsTools(registryOutput([{ name: 'WorkBuddy', icon: `"${launcher},0"` }])))
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(newest)
+  })
+})

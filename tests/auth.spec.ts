@@ -435,8 +435,17 @@ async function asLinux<T>(options: {
     await asLinux({ home: '/home/alice' }, async () => {
       const aiTail = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
       expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
+        join('/home/alice/.workbuddy-ai/auth/workbuddy-desktop-ai.info'),
         join('/home/alice/.config', aiTail),
         join('/home/alice/.local/share', aiTail),
+      ])
+      // Newer CN builds keep the sign-in under ~/.workbuddy/auth; it is
+      // probed before the legacy shared CodeBuddyExtension directories.
+      const cnTail = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info')
+      expect(desktopAuthCandidatesFor(CN_VARIANT)).toEqual([
+        join('/home/alice/.workbuddy/auth/workbuddy-desktop.info'),
+        join('/home/alice/.config', cnTail),
+        join('/home/alice/.local/share', cnTail),
       ])
       // The explicit env override outranks every default candidate.
       vi.stubEnv(AI_VARIANT.env, '/explicit/ai-credential.info')

@@ -91,15 +91,21 @@ describe('variant descriptors', () => {
     }
   })
 
-  it('reuses the platform probe order when swapping the basename', () => {
-    // Both apps write into the same shared CodeBuddyExtension directory, so only
-    // the filename may differ — the per-platform ordering must survive intact.
+  it('probes each product\'s own modern home directory, then the shared legacy order', () => {
+    // Newer builds (5.13+) keep the sign-in under a per-product directory
+    // (~/.workbuddy vs ~/.workbuddy-ai); older builds share the
+    // CodeBuddyExtension directory, where only the filename differs and the
+    // per-platform ordering must survive intact.
     const cn = desktopAuthCandidatesFor(CN_VARIANT)
     const ai = desktopAuthCandidatesFor(AI_VARIANT)
-    expect(ai).toHaveLength(cn.length)
-    for (const [index, path] of ai.entries()) {
+    expect(cn[0]!.endsWith(join('.workbuddy', 'auth', 'workbuddy-desktop.info'))).toBe(true)
+    expect(ai[0]!.endsWith(join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info'))).toBe(true)
+    const cnLegacy = cn.slice(1)
+    const aiLegacy = ai.slice(1)
+    expect(aiLegacy).toHaveLength(cnLegacy.length)
+    for (const [index, path] of aiLegacy.entries()) {
       expect(path.endsWith('workbuddy-desktop-ai.info')).toBe(true)
-      expect(cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(path)
+      expect(cnLegacy[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(path)
     }
   })
 

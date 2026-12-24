@@ -190,12 +190,21 @@ function dedupeCandidates(candidates: readonly string[]): string[] {
 /**
  * The platform-default candidates for one variant, in probe order.
  *
- * Both apps write into the *same* shared `CodeBuddyExtension` auth directory
- * and differ only in the file's basename, so the per-platform ordering above
- * is reused verbatim and just the filename is swapped.
+ * Newer desktop builds (5.13+) moved the sign-in file to a per-product
+ * directory under the user's home (`~/.workbuddy/auth/` for the CN app,
+ * `~/.workbuddy-ai/auth/` for the international one), so that location is
+ * probed first. Older builds still write into the shared
+ * `CodeBuddyExtension` auth directory; those paths follow in the order above
+ * with only the basename swapped.
  */
 export function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[] {
-  return dedupeCandidates(defaultDesktopAuthCandidates().map(path => join(dirname(path), variant.desktopFilename)))
+  const home = homedir()
+  const configDir = variant.configDirName ?? (variant.region === 'global' ? '.workbuddy-ai' : '.workbuddy')
+  const modern = join(home, configDir, 'auth', variant.desktopFilename)
+  return dedupeCandidates([
+    modern,
+    ...defaultDesktopAuthCandidates().map(path => join(dirname(path), variant.desktopFilename)),
+  ])
 }
 
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
