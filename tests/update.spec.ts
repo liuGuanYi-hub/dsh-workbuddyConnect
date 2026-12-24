@@ -48,6 +48,13 @@ describe('version comparison', () => {
 })
 
 describe('the npm judgement', () => {
+  it('never prompts fork builds and makes no request', async () => {
+    const fetchImpl = vi.fn()
+    const result = await checkWorkBuddyUpdate({ currentVersion: '0.7.9-fork.12', fetchImpl: fetchImpl as unknown as WorkBuddyUpdateFetch })
+    expect(result).toEqual({ status: 'up-to-date', currentVersion: '0.7.9-fork.12', latestVersion: '0.7.9-fork.12' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('reads only the latest dist-tag', async () => {
     const fetchImpl = npmFetch({ latest: '0.6.3', beta: '0.7.0-beta.1' }, 'fail')
     // The beta tag is newer but is not this plugin's release line; up-to-date

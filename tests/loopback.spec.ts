@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { hostIsLoopback, hostnameOfHost, originIsLoopback } from '../src/loopback.ts'
+import { createServer } from 'node:http'
+import { afterEach, describe, expect, it } from 'vitest'
+import { bindToUsablePort, hostIsLoopback, hostnameOfHost, isFetchBlockedPort, originIsLoopback } from '../src/loopback.ts'
 
 describe('hostnameOfHost', () => {
   it('strips the port from an IPv4 host', () => {
@@ -56,5 +57,52 @@ describe('originIsLoopback', () => {
     expect(originIsLoopback('http://evil.example')).toBe(false)
     expect(originIsLoopback('http://127.0.0.1.evil.example')).toBe(false)
     expect(originIsLoopback('not a url')).toBe(false)
+  })
+})
+
+describe('fetch-reachable port binding', () => {
+  const servers: ReturnType<typeof createServer>[] = []
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      if (!server.listening) continue
+      await new Promise<void>(resolve => { server.close(() => resolve()) })
+    }
+  })
+
+  it('recognises the fetch bad-port table', () => {
+    expect(isFetchBlockedPort(6000)).toBe(true)
+    expect(isFetchBlockedPort(10080)).toBe(true)
+    expect(isFetchBlockedPort(39271)).toBe(false)
+  })
+
+  it('closes a blocked port and rebinds until fetch can connect', async () => {
+    const server = createServer((_req, res) => { res.end('ok') })
+    servers.push(server)
+    let attempts = 0
+    const blocked: number[] = []
+    const address = await bindToUsablePort(server, {
+      host: '127.0.0.1',
+      maxAttempts: 3,
+      isPortBlocked: () => {
+        attempts += 1
+        return attempts < 3
+      },
+      onBlockedPort: port => { blocked.push(port) },
+    })
+    expect(attempts).toBe(3)
+    expect(blocked).toHaveLength(2)
+    const response = await fetch(`http://127.0.0.1:${String(address.port)}/`)
+    expect(await response.text()).toBe('ok')
+  })
+
+  it('gives up after maxAttempts blocked ports', async () => {
+    const server = createServer()
+    servers.push(server)
+    await expect(bindToUsablePort(server, {
+      host: '127.0.0.1',
+      maxAttempts: 2,
+      isPortBlocked: () => true,
+    })).rejects.toThrow(/fetch-reachable loopback port/u)
   })
 })

@@ -265,6 +265,18 @@ async function releaseList(
   }
 }
 
+/**
+ * Whether a version belongs to the `-fork.N` line this repository publishes.
+ *
+ * Fork builds carry the upstream feature set adapted to a newer DSH kernel,
+ * so npm's `latest` dist-tag is a different release line: comparing against it
+ * would report every fork build as behind forever and nag for an upgrade that
+ * cannot be installed. The update reminder is disabled for fork builds.
+ */
+export function isForkWorkBuddyVersion(version: string): boolean {
+  return parseWorkBuddyVersion(version)?.prerelease[0] === 'fork'
+}
+
 /** Check npm's public dist-tags and enrich an available update with release notes. */
 export async function checkWorkBuddyUpdate(options: {
   currentVersion: string
@@ -274,6 +286,11 @@ export async function checkWorkBuddyUpdate(options: {
   const { currentVersion } = options
   if (parseWorkBuddyVersion(currentVersion) === undefined) {
     return { status: 'unavailable', currentVersion, reason: 'invalid-current-version' }
+  }
+  // Fork builds never prompt: their release line is this repository, not
+  // npm's `latest`, and an upgrade to that package would replace the fork.
+  if (isForkWorkBuddyVersion(currentVersion)) {
+    return { status: 'up-to-date', currentVersion, latestVersion: currentVersion }
   }
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? WORKBUDDY_UPDATE_TIMEOUT_MS

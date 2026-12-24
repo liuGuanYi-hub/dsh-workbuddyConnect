@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AI_CARD_VARIANT, WorkBuddyPluginCard } from '../src/client/WorkBuddyPluginCard.tsx'
+import { AI_CARD_VARIANT, WorkBuddyPluginCard, groupCreditPackages } from '../src/client/WorkBuddyPluginCard.tsx'
 import { en } from '../src/client/locales.ts'
 
 /**
@@ -346,5 +346,35 @@ describe('WorkBuddy plugin card', () => {
     expect(bar!.props['aria-valuetext']).toBe(en.unlimitedQuota)
     // The track renders no fill child, unlike a known percentage.
     expect(bar!.children).toHaveLength(0)
+  })
+})
+
+describe('groupCreditPackages', () => {
+  it('merges same-name packages into one row, summing remaining credit and known sizes', () => {
+    const grouped = groupCreditPackages([
+      { packageName: 'pro', remain: 10, size: 100 },
+      { packageName: 'pro', remain: 15, size: 50 },
+      { packageName: 'enterprise', remain: 0, size: 500 },
+    ])
+    expect(grouped).toEqual([
+      { packageName: 'pro', remain: 25, size: 150 },
+      { packageName: 'enterprise', remain: 0, size: 500 },
+    ])
+  })
+
+  it('keeps the size unknown when any contributing package has an unknown size', () => {
+    const grouped = groupCreditPackages([
+      { packageName: 'pro', remain: 10, size: 100 },
+      { packageName: 'pro', remain: 5, size: 0 },
+    ])
+    expect(grouped).toEqual([{ packageName: 'pro', remain: 15, size: 0 }])
+  })
+
+  it('makes the merged row uncapped when any contributing package is uncapped', () => {
+    const grouped = groupCreditPackages([
+      { packageName: 'enterprise', remain: 0, size: 0, unlimited: true },
+      { packageName: 'enterprise', remain: 20, size: 100 },
+    ])
+    expect(grouped).toEqual([{ packageName: 'enterprise', remain: 20, size: 0, unlimited: true }])
   })
 })

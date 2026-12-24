@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { WORKBUDDY_ACCOUNTS_PATH, WORKBUDDY_AI_ACCOUNTS_PATH, WORKBUDDY_AI_PROBE_PATH, WORKBUDDY_AI_STATUS_PATH, WORKBUDDY_PROBE_PATH, WORKBUDDY_STATUS_PATH, isWorkBuddySignedOutReasonCode } from '../status-paths.ts'
-import type { WorkBuddyAccountsAction, WorkBuddyWebAccount, WorkBuddyWebAccountsSection, WorkBuddyWebCreditExpiry } from '../status-paths.ts'
+import type { WorkBuddyAccountsAction, WorkBuddyWebAccount, WorkBuddyWebAccountsSection, WorkBuddyWebCreditAccount, WorkBuddyWebCreditExpiry } from '../status-paths.ts'
 import type { WorkBuddySignedOutReasonCode, WorkBuddyWebAutoSwitchSection, WorkBuddyWebCheckinRow, WorkBuddyWebCheckinSection, WorkBuddyWebModelBadge, WorkBuddyWebProbeSection, WorkBuddyWebQuotaCheck, WorkBuddyWebQuotaCheckSection, WorkBuddyWebStatus, WorkBuddyWebVisibilitySection } from '../status-paths.ts'
 import { isWorkBuddyWebStatus } from './status-document.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
@@ -613,6 +613,33 @@ function ExpiryNotice({ expiry, t }: {
         : <span style={noticeDetailStyle}>{t('expiryExpiresAt', { time: formatTime(soonest) })}</span>}
     </div>
   )
+}
+
+/**
+ * Combine same-name credit packages for display, so a user with several
+ * grants under one package sees one row instead of repeated entries. Remaining
+ * credit always sums; size stays unknown (0) when any contributing package's
+ * size is unknown, and a single uncapped package makes the group uncapped.
+ * Expiry data stays per package upstream and is not merged here.
+ */
+export function groupCreditPackages(accounts: readonly WorkBuddyWebCreditAccount[]): WorkBuddyWebCreditAccount[] {
+  const groups = new Map<string, WorkBuddyWebCreditAccount>()
+  for (const account of accounts) {
+    const group = groups.get(account.packageName)
+    if (group === undefined) {
+      groups.set(account.packageName, {
+        packageName: account.packageName,
+        remain: account.remain,
+        size: account.size,
+        ...account.unlimited === true ? { unlimited: true as const } : {},
+      })
+    } else {
+      group.remain += account.remain
+      group.size = group.size > 0 && account.size > 0 ? group.size + account.size : 0
+      if (account.unlimited === true) group.unlimited = true
+    }
+  }
+  return [...groups.values()]
 }
 
 /**
@@ -2459,11 +2486,11 @@ export function WorkBuddyPluginCard({ t, variant = CN_CARD_VARIANT }: WorkBuddyP
                       {status.credits === undefined ? null : (
                         <div style={quotaListStyle}>
                           <h3 style={quotaTitleStyle}>{t('creditsDetailHeading')}</h3>
-                          {status.credits.accounts
+                          {groupCreditPackages(status.credits.accounts)
                             .filter(account => account.packageName === 'enterprise' || account.remain > 0 || account.unlimited === true)
-                            .map((account, index) => (
+                            .map(account => (
                             <CreditBar
-                              key={`${account.packageName}-${String(index)}`}
+                              key={account.packageName}
                               label={account.packageName === 'enterprise' ? t('packageEnterprise') : account.packageName}
                               remain={account.remain}
                               size={account.size}

@@ -13,7 +13,7 @@
 ```text
 请帮我安装并验证 DSH（DeepSeek Harness）插件 dsh-workbuddy-connect（项目地址：https://github.com/corrinehu/dsh-workbuddy-connect）：
 先阅读项目 README，确认我实际使用的界面（Web / Desktop / TUI）与 DSH 内核版本，桌面版以 App 内置核心为准，不要用独立 CLI 的版本代替；
-再按版本对应关系选择插件版本（0.3.0-rc.2→0.7.8-fork.11、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
+再按版本对应关系选择插件版本（0.3.0-rc.2→0.7.9-fork.12、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
 任何本地文件或配置改动，先征得我同意并做好备份；
 装完后验证模型选择器里出现 WorkBuddy 分组，并陪我完成一次简短对话；
 若 Desktop 安装仍因 generation 校验失败（如 @types/retry 误报），请如实报告、参照上游 dataelement/dsh-desktop#688，并建议我改用独立的 Web / TUI，不要修改依赖包或绕过校验。
@@ -23,7 +23,7 @@
 
 | DSH 内核 | 推荐插件版 |
 |---|---|
-| 0.3.0-rc.2 | **0.7.8-fork.11**（本 fork 的本地构建，见「版本兼容与历史版本」） |
+| 0.3.0-rc.2 | **0.7.9-fork.12**（本 fork 的本地构建，见「版本兼容与历史版本」） |
 | 0.2.1-rc.2 / rc.1 | 0.7.8-fork.8（本 fork 历史构建） |
 | 0.2.0-rc.2 | 0.7.6（npm latest） |
 | 0.2.0-rc.1 | 0.7.0 |
@@ -136,7 +136,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 - **国际版仍未覆盖的环境**：Windows / WSL / Linux 下国际版 App 的版本读取尚未找到可靠来源，会退回最近保存的版本或内置值。macOS 上已通过真实 shim 验证 GPT 系完整回复、工具调用与续轮。
 - **无凭据时的行为变化**：某版 App 从未登录、也没留下插件自留副本时，该版模型分组不再显示。此前国内版会显示一份内置兜底列表，但那些模型选了必然报错。
 - **企业账号积分目前仅覆盖国内版**：国际版企业账号的计费接口尚未验证，仍按个人版接口读取；待有实测结论后再扩展。企业账号分支在本机无法自测（开发机为个人账号），依据官方 App 的接口契约实现，欢迎企业账号用户反馈实测结果。
-- **设置入口随 DSH 版本而异**：0.1.5 / 0.1.6 上插件照常安装 `authFile` / `authFileAI` 等设置分区（`settings.yaml` 与 TUI `/settings` 均可读写）；0.1.7+ / 0.2.0 的设置服务不再提供该接口，插件降级为无设置项的 provider——模型、选择器、模型显隐与上下文窗口照常工作，只是「使用上游声明的最大上下文窗口」这一偏好不再可持久化。
+- **设置入口随 DSH 版本而异**：0.1.5 / 0.1.6 上插件照常安装 `authFile` / `authFileAI` 等设置分区（`settings.yaml` 与 TUI `/settings` 均可读写）；0.2.x 起设置服务改为 `SettingsForms`（`describe`/`update`），插件按自己的 profile entry id 绑定并持久化「使用上游声明的最大上下文窗口」与自动切换账号偏好，并跟随 `settings/document-updated` 实时生效；0.1.7 或更早的宿主若两者都不提供，则降级为无设置项的 provider——模型、选择器、模型显隐与上下文窗口照常工作，只是偏好不再可持久化。另外，fork 构建（`-fork.N` 版本）不再检查 npm 上的上游更新，也不会弹出「发现新版本」提醒。
 - **国内版再次出现 400「请求被拦截」时先取证据**：任何非 2xx 都会把**实际发出去的线上 body**（含 `region`）落到 `$DSH_HOME/workbuddy-last-failure.json`。拿它跑 `node scripts/cn-prompt-bisect.mjs`，会对 `system` 做二分、缩出仍被拦截的最小段落，再往 `CN_CHANNEL_FINGERPRINTS` 加一行语义等价替换即可。2026-11-10 的实测表明该网关是按**多项特征累计打分**、超阈值才拦，不是固定短语——所以单点改写迟早再失效，改写表一次多留几项余量更稳。
 - 依赖 WorkBuddy 客户端接口（非官方开放 API），WorkBuddy 更新后插件可能需要随之调整。
 
@@ -146,7 +146,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 | DSH 内核 | 推荐插件版 | 注意事项 |
 |---|---|---|
-| `0.3.0-rc.2` | `0.7.8-fork.11`（本 fork） | 在 fork.9 的 DSH 0.3.0-rc.2 适配（七个 DSH 服务 peer 放宽到 `^0.3.0-rc.2`，cordis / schemastery 4.2 / 3.20，pi-ai 固定 `1.9.0`）和 fork.10 的 WorkBuddy 5.13+ 安装/登录布局兼容之上，新增模型默认筛选：新账号只勾选免费、DeepSeek 及价格低于 DeepSeek 的模型。 |
+| `0.3.0-rc.2` | `0.7.9-fork.12`（本 fork） | 合入上游 0.7.9 的三项改动并适配 0.3.0-rc.2 内核：现代 `SettingsForms` 下恢复国际版最大上下文窗口开关并持久化（按 profile entry id 绑定、延迟绑定退避重试、监听文档更新、写入回读校验）；本地 shim 绑定端口时跳过 fetch 规范禁用端口（6000 / 10080 等），避免被分到禁用端口导致国际版 502；明细页同名积分包合并为一行。保留 fork.9–fork.11 的 0.3.0 适配、WorkBuddy 5.13+ 布局兼容与模型默认筛选。fork 构建不再提示上游更新。 |
 | `0.2.1-rc.2` | `0.7.8-fork.8`（本 fork 历史构建） | 本仓库的 fork 构建：上游 0.7.8 的全部功能 + 多账号/重命名/额度检测/自动切换账号 + 国内版渠道指纹改写，依赖用 caret 放宽到 `^0.2.1-rc.1`（同时兼容 rc.1 与 rc.2）。上游 0.7.8 把 peer 精确钉在 `0.2.1-rc.2`，换一个 rc 就会判不兼容，所以本 fork 继续用放宽写法。 |
 | `0.2.1-rc.1` | `0.7.8-fork.8`（本 fork） | 同上，同一构建同时兼容 rc.1 与 rc.2。 |
 | `0.2.0-rc.2` | `0.7.6`（npm） | 修复企业账号模型目录缺项与国际版对话被渠道校验拦截，勿停留在有注册表回归的 0.7.2。 |
@@ -157,6 +157,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 历次更新（完整记录见 [releases](https://github.com/corrinehu/dsh-workbuddy-connect/releases)）：
 
+- **0.7.9-fork.12**（本 fork）：**合入上游 0.7.9 功能并关闭 fork 构建的更新提醒**。上游 0.7.9 的 peer 仍精确钉在 `0.2.1-rc.2` 内核、无法直接装到 0.3.0-rc.2 上，因此本版把它的三项改动移植进 fork：① **现代 `SettingsForms` 下恢复国际版「使用上游声明的最大上下文窗口」开关**：把该字段（以及自动切换账号相关字段）标为 `.volatile()`，按本插件 profile entry id 从 `describe()` 读取实时值，延迟出现时按 250ms→8s 退避重试，监听 `settings/document-updated` 重绑，写入通过 `update` 并回读校验；修复延迟初始化与设置持久化。② **避免本地 shim 绑定到 fetch 禁用端口**：`listen(0)` 可能分到 6000 / 10080 等 fetch 规范禁用端口，pi-ai 的 fetch 会在建连前直接失败（表现为国际版 502），现在检测到禁用端口即关闭并重新绑定（最多 16 次）。③ **同名积分包合并展示**：明细页把 `packageName` 相同的条目合并为一行（余量相加；任一包大小未知则保持未知；任一不限量则整组显示不限量），减少重复条目。同时关闭更新提醒：`-fork.N` 版本不再请求 npm dist-tags，更新检查直接返回已是最新，不再弹出「发现新版本 0.7.9」。上游 0.7.9 的其余行为（模型目录、探测、fork 的多账号/自动切换/默认显隐筛选等）保持不变。
 - **0.7.8-fork.11**（本 fork）：**模型默认只勾选免费、DeepSeek 以及价格比 DeepSeek 低的模型**。过去新账号默认所有模型都打勾，容易在模型选择器里误选高价模型；本版对尚未手动调整过显隐的账号启用默认筛选：免费模型（`free` 或 `x0.00`）、DeepSeek 系列（id 或名称含 DeepSeek）始终勾选；其余模型以目录中**最低的 DeepSeek 付费价**为基准（目前两版均为 DeepSeek-V4.1-Flash 的 `x0.11`），价格严格低于该基准才勾选，价格相同或更高、以及有基准但读不到价格的模型默认不勾选；目录里没有任何带价格的 DeepSeek 模型时不做默认隐藏（避免目录字段变动时清空选择器）。默认规则按当前目录实时计算（含限时促销，促销免费期间照常勾选），首次手动勾选/取消时会把当时的默认隐藏列表固化为该账号的显式配置并持久化，此后不再被目录变化覆盖；已保存的手动配置保持不变。卡片提示文案同步说明默认规则。
 - **0.7.8-fork.10**（本 fork）：**兼容 WorkBuddy 5.13+ 的新版安装与登录布局**。新版桌面 App 把登录文件迁到按产品分开的目录（国内版 `~/.workbuddy/auth/workbuddy-desktop.info`、国际版 `~/.workbuddy-ai/auth/workbuddy-desktop-ai.info`），真正的 Electron 本体放在 `versions/<版本>/<产品>-app.exe`（如 `WorkBuddy-app.exe` / `WorkBuddyAI-app.exe`），外层 exe 只是启动器；旧版发现逻辑只认 `CodeBuddyExtension` 凭据目录和旧布局，导致国内版卡片显示「未登录」、国际版报 `did not match the expected app layout`。本版把新凭据目录加入探测顺序，并能从启动器解析到 `versions/` 下最高版本、布局完整的 Electron 本体（注册表直接指向版本化 exe 也接受）；`WORKBUDDY_AUTH_FILE` / `WORKBUDDY_ELECTRON_BIN`（国际版 `WORKBUDDY_AI_AUTH_FILE` / `WORKBUDDY_AI_ELECTRON_BIN`）显式覆盖仍然可用。
 - **0.7.8-fork.9**（本 fork）：**适配 DSH 0.3.0-rc.2 一代内核**。DSH 0.3.0 把 `@deepseek-ai/dsh-*` 升到 `0.3.0-rc.2`、cordis 升到 4.2、schemastery 升到 3.20、pi-ai 升到 `1.9.0`，而上游 0.7.8 的 peer 仍写在 `^0.2.1-rc.1`，插件面板因此报「与 DSH 0.3.0-rc.2 不兼容，运行它可能导致崩溃或数据丢失」。本版把七个 DSH 服务 peer 放宽到 `^0.3.0-rc.2`、cordis / schemastery 跟随到 `^4.2.0` / `^3.20.0`，pi-ai 固定 `1.9.0`；同时适配 `ResolvedPiAiProviderProfile` 新增的 `maxRequestImages` / `imageOffloadCountQuantum` / `requestImageBudgetCount` / `maxImageBytes` 字段、`ReasoningEffortId` 改从 `@deepseek-ai/dsh-llm` 根入口导出，以及 0.3.0 移除 `dsh-client-ui-settings-plugins` 后的纯类型引用（`settings.plugin.item` 仅作旧宿主镜像保留）。多账号切换与重命名、额度检测、每日签到、自动切换账号与国内版渠道改写等 fork 功能未动。

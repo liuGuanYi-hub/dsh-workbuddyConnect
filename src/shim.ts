@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
-import { hostIsLoopback, originIsLoopback } from './loopback.ts'
+import { bindToUsablePort, hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { quotaAccountOf, type WorkBuddyQuotaStore } from './quota-state.ts'
 import { quotaExhaustedHint } from './quota-hint.ts'
 import type { WorkBuddyAccountStore } from './accounts-store.ts'
@@ -210,12 +210,12 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     void handle(req, res)
   })
 
-  const ready = new Promise<void>((resolve, reject) => {
-    server.once('listening', () => resolve())
-    server.once('error', reject)
-  })
-
-  server.listen(0, '127.0.0.1')
+  const ready = bindToUsablePort(server, {
+    host: '127.0.0.1',
+    onBlockedPort: (port, attempt) => {
+      logger?.warn(`dsh-workbuddy-connect: port ${port} is blocked for fetch; rebinding (attempt ${attempt})`)
+    },
+  }).then(() => undefined)
 
   const baseUrl = (): string => {
     const address = server.address()

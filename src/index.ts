@@ -46,7 +46,7 @@ import type { WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyWebAutoSwitchSection, WorkBuddyWebCatalog, WorkBuddyWebCheckinSection, WorkBuddyWebProbeSection, WorkBuddyWebQuotaCheckSection } from './status-paths.ts'
 import { clearHostHeartbeat, writeHostHeartbeat } from './host-heartbeat.ts'
 import { WORKBUDDY_CONNECT_VERSION } from './version.ts'
-import { legacySettingsOf } from './legacy-settings.ts'
+import { legacySettingsOf, modernSettingsOf, resolveModernSettingsEntryId } from './legacy-settings.ts'
 import { CN_VARIANT, WORKBUDDY_VARIANTS, type WorkBuddyVariant } from './variants.ts'
 
 export { WORKBUDDY_PROVIDER, WORKBUDDY_STREAM_IDLE_TIMEOUT_MS, createWorkBuddyAdapter, type WorkBuddyAdapter } from './adapter.ts'
@@ -303,7 +303,7 @@ const AUTH_FILE_AI_FIELD = z.string().description('WorkBuddy AI desktop auth fil
 /** Probe authorization (shared by the plugin schema and the CN section). */
 const PROBE_CONSENT_FIELD = z.boolean().default(false)
   .description('Authorize reasoning-effort probes (each probe sends real requests that may consume credit)')
-const MAXIMUM_CONTEXT_WINDOW_FIELD = z.boolean().default(true)
+const MAXIMUM_CONTEXT_WINDOW_FIELD = z.boolean().default(true).volatile()
   .description('Use the largest context window declared by WorkBuddy AI when alternatives are available (on by default)')
 /**
  * Automatic account switching, off by default.
@@ -314,12 +314,48 @@ const MAXIMUM_CONTEXT_WINDOW_FIELD = z.boolean().default(true)
  * value anyway — two controls writing one field is how a UI starts lying about
  * its own state.
  */
-const AUTO_SWITCH_FIELD = z.boolean().default(false)
+const AUTO_SWITCH_FIELD = z.boolean().default(false).volatile()
   .description('Move to another parked account automatically when the served one runs low on credit')
 /** The remaining-credit floor for {@link AUTO_SWITCH_FIELD}, in upstream credit units. */
-const AUTO_SWITCH_THRESHOLD_FIELD = z.number().default(AUTO_SWITCH_DEFAULT_THRESHOLD)
+const AUTO_SWITCH_THRESHOLD_FIELD = z.number().default(AUTO_SWITCH_DEFAULT_THRESHOLD).volatile()
   .description('Switch away when the served account\'s remaining credit is at or below this value')
 
+/**
+ * Read a boolean preference off a resolved Config. Fields marked `.volatile()`
+ * materialize as cosmokit volatile containers (`{ get() }`) so the host can
+ * live-update them without remounting the plugin; plain hosts and values set
+ * through this plugin are plain booleans. Both spellings answer here.
+ */
+function plainConfigBoolean(value: unknown): boolean | undefined {
+  if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
+    return plainConfigBoolean((value as { get: () => unknown }).get())
+  }
+  return value === undefined ? undefined : value === true
+}
+
+/** Number counterpart of {@link plainConfigBoolean}, for volatile numeric fields. */
+function plainConfigNumber(value: unknown): number | undefined {
+  if (value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function') {
+    return plainConfigNumber((value as { get: () => unknown }).get())
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Unwrap every volatile container on a resolved Config into plain values. */
+function plainConfigOf(config: Config): Config {
+  const next: Config = { ...config }
+  const maxWindow = plainConfigBoolean(config.useMaximumContextWindow)
+  if (maxWindow !== undefined) next.useMaximumContextWindow = maxWindow
+  const autoSwitch = plainConfigBoolean(config.autoSwitchAccount)
+  if (autoSwitch !== undefined) next.autoSwitchAccount = autoSwitch
+  const threshold = plainConfigNumber(config.autoSwitchThreshold)
+  if (threshold !== undefined) next.autoSwitchThreshold = threshold
+  return next
+}
+
+// The schema's output carries volatile containers for the live-editable
+// fields; the public Config type keeps plain values because every reader
+// unwraps through plainConfigOf / plainConfigBoolean / plainConfigNumber.
 export const Config: z<Config> = z.object({
   authFile: AUTH_FILE_FIELD,
   authFileAI: AUTH_FILE_AI_FIELD,
@@ -327,7 +363,7 @@ export const Config: z<Config> = z.object({
   useMaximumContextWindow: MAXIMUM_CONTEXT_WINDOW_FIELD,
   autoSwitchAccount: AUTO_SWITCH_FIELD,
   autoSwitchThreshold: AUTO_SWITCH_THRESHOLD_FIELD,
-})
+}) as unknown as z<Config>
 
 /**
  * The CN side's settings section: only the fields that side edits.
@@ -343,13 +379,13 @@ const CN_SECTION: z<Config> = z.object({
   probeConsent: PROBE_CONSENT_FIELD,
   autoSwitchAccount: AUTO_SWITCH_FIELD,
   autoSwitchThreshold: AUTO_SWITCH_THRESHOLD_FIELD,
-})
+}) as unknown as z<Config>
 
 /** The international card's settings section and its context-window preference. */
 const AI_SECTION: z<Config> = z.object({
   authFileAI: AUTH_FILE_AI_FIELD,
   useMaximumContextWindow: MAXIMUM_CONTEXT_WINDOW_FIELD,
-})
+}) as unknown as z<Config>
 
 /** One variant's live runtime, assembled by {@link createVariantRuntime}. */
 interface VariantRuntime {
@@ -530,7 +566,7 @@ function createVariantRuntime(
   })
   const fallback = fallbackFor(variant)
   const catalog = new WorkBuddyCatalog(fallback)
-  if (variant.id !== CN_VARIANT.id) catalog.setUseMaximumContextWindow(config.useMaximumContextWindow === true)
+  if (variant.id !== CN_VARIANT.id) catalog.setUseMaximumContextWindow(plainConfigBoolean(config.useMaximumContextWindow) === true)
   // Start hidden: a variant must serve no models until an account has actually
   // been adopted, so a signed-out variant is empty rather than showing a roster
   // whose models could only fail. `adoptIdentity` is what reveals it, and it
@@ -610,8 +646,8 @@ function createVariantRuntime(
         quota: quotaStore,
         region: variant.id === CN_VARIANT.id ? 'cn' : 'global',
         // Read per sweep, so a settings change applies without a restart.
-        enabled: () => current().autoSwitchAccount === true,
-        threshold: () => current().autoSwitchThreshold ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
+        enabled: () => plainConfigBoolean(current().autoSwitchAccount) === true,
+        threshold: () => plainConfigNumber(current().autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
         // The plugin's own logger is only available once a context is being
         // started, and this runtime is built before that. `console.warn` is the
         // honest fallback: a diagnostic that reaches the host log is better than
@@ -663,8 +699,8 @@ function autoSwitchSection(runtime: VariantRuntime, config: Config): WorkBuddyWe
   const record = service.lastSwitchRecord()
   const decision = last?.decision
   return {
-    enabled: config.autoSwitchAccount === true,
-    threshold: config.autoSwitchThreshold ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
+    enabled: plainConfigBoolean(config.autoSwitchAccount) === true,
+    threshold: plainConfigNumber(config.autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
     cooldownMs: AUTO_SWITCH_DEFAULT_COOLDOWN_MS,
     running: service.isRunning(),
     checkedAt: last?.checkedAtMs ?? 0,
@@ -936,7 +972,7 @@ export function apply(ctx: Context, config: Config): void {
   // Live configuration source: starts as the applied config and is replaced by
   // the settings section's source once one is installed, so edits reach the
   // probe consent gate without a restart.
-  let current = (): Config => config
+  let current = (): Config => plainConfigOf(config)
 
   /** Timers and in-flight work belonging to this plugin instance. */
   let stopped = false
@@ -1022,6 +1058,13 @@ export function apply(ctx: Context, config: Config): void {
    * checkbox that could not be saved.
    */
   let legacySettingsAvailable = false
+  /**
+   * Whether the modern DSH 0.2.x SettingsForms service carries this plugin's
+   * live-editable preference and can persist writes. Set by the `settings`
+   * inject below; the maximum-context getter answers `undefined` until either
+   * settings generation is available.
+   */
+  let settingsAvailable = false
   /**
    * Point a variant at an account identity, invalidating whatever the previous
    * one left behind.
@@ -1151,9 +1194,9 @@ export function apply(ctx: Context, config: Config): void {
           // Presence of this field in the document is the card's capability
           // signal, so the getter answers `undefined` — not merely `false` —
           // on a host that cannot persist the preference. See
-          // {@link legacySettingsAvailable}.
-          useMaximumContextWindow: () => legacySettingsAvailable
-            ? current().useMaximumContextWindow === true
+          // {@link legacySettingsAvailable} and {@link settingsAvailable}.
+          useMaximumContextWindow: () => legacySettingsAvailable || settingsAvailable
+            ? plainConfigBoolean(current().useMaximumContextWindow) === true
             : undefined,
         },
       })
@@ -1351,13 +1394,12 @@ export function apply(ctx: Context, config: Config): void {
      * (`describe`/`update`/`mutate`, with no section installation at all).
      * Calling the old API there would throw mid-inject, so it is
      * feature-detected through the structural type above: a host carrying the
-     * section API installs both legacy sections, while a 0.2.0 host degrades
-     * to a settings-less provider — provider, picker, visibility, and the
-     * context rows all keep working; only the two settings sections and the
-     * maximum-context preference are absent, and without an exception.
-     * (Since 0.7.0 the peers admit 0.2.0 cores only; the pre-0.2.0 branches
-     * are structural compatibility carried over from the 0.6.x line, not a
-     * current support promise.)
+     * section API installs both legacy sections, a host carrying the forms
+     * facade binds this plugin's own profile entry and persists the
+     * live-editable fields through `update`, and anything older degrades to a
+     * settings-less provider — provider, picker, visibility, and the context
+     * rows all keep working; only the settings controls are absent, and
+     * without an exception.
      *
      * The guard reads the API off a narrowed view rather than indexing the
      * service directly, because `installSection` is not a member of the 0.2.0
@@ -1366,65 +1408,215 @@ export function apply(ctx: Context, config: Config): void {
      * detection exists to survive.
      */
     const legacy = legacySettingsOf(settingsCtx.settings)
-    if (legacy === undefined) {
-      ctx.logger.warn('dsh-workbuddy-connect: host settings service has no installSection API; per-variant settings and the maximum-context preference are unavailable')
+    if (legacy !== undefined) {
+      legacySettingsAvailable = true
+      /** Section sources; each falls back to its own slice when its side unloads. */
+      const sources: { cn: () => Config, ai: () => Config } = {
+        cn: () => config,
+        ai: () => config,
+      }
+      /** Merge both sections into the whole config the rest of the plugin reads. */
+      const merged = (): Config => {
+        const cn = plainConfigOf(sources.cn())
+        const ai = plainConfigOf(sources.ai())
+        return {
+          ...cn.authFile === undefined ? {} : { authFile: cn.authFile },
+          ...cn.probeConsent === undefined ? {} : { probeConsent: cn.probeConsent },
+          ...ai.authFileAI === undefined ? {} : { authFileAI: ai.authFileAI },
+          ...ai.useMaximumContextWindow === undefined ? {} : { useMaximumContextWindow: ai.useMaximumContextWindow },
+          // Auto-switch is edited from the CN section only, but `merged()` is what
+          // every variant reads — so an international card shows the same values
+          // the CN card wrote, rather than a second copy that could drift.
+          ...cn.autoSwitchAccount === undefined ? {} : { autoSwitchAccount: cn.autoSwitchAccount },
+          ...cn.autoSwitchThreshold === undefined ? {} : { autoSwitchThreshold: cn.autoSwitchThreshold },
+        }
+      }
+      const applyMaximumContextWindow = (next: Config): void => {
+        const runtime = runtimes.find(candidate => candidate.variant.id !== CN_VARIANT.id)
+        if (runtime?.catalog.setUseMaximumContextWindow(plainConfigBoolean(next.useMaximumContextWindow) === true)) runtime.invalidate()
+      }
+      const repointStores = (): void => {
+        const next = merged()
+        applyMaximumContextWindow(next)
+        for (const runtime of runtimes) {
+          runtime.store.setDesktopPath(configuredAuthFile(next, runtime.variant))
+        }
+      }
+      const initialConfig = plainConfigOf(config)
+      legacy.installSection(ctx, WORKBUDDY_SETTINGS_NS, CN_SECTION, initialConfig, {
+        setSource(source: () => Config) { sources.cn = source; current = merged },
+        onChange: repointStores,
+      })
+      legacy.installSection(ctx, WORKBUDDY_AI_SETTINGS_NS, AI_SECTION, initialConfig, {
+        setSource(source: () => Config) { sources.ai = source; current = merged },
+        onChange: repointStores,
+      })
+      // No install-time apply here: the real 0.1.5/0.1.6 `installSection` fires
+      // `onChange()` once synchronously at install (dsh-settings 0.1.6 calls it
+      // unconditionally right after `setSource`), so a restored preference
+      // already reaches `repointStores` through that first notification.
+      // Calling it again would only repeat the work.
+      setMaximumContextWindow = async enabled => {
+        await legacy.update(WORKBUDDY_AI_SETTINGS_NS, { useMaximumContextWindow: enabled })
+        return { state: 'updated' }
+      }
+      // Both fields live in the CN section, so one update carries them. The
+      // threshold is sent only when the caller named one: omitting it must leave
+      // the stored value alone rather than resetting it to the default.
+      setAutoSwitchPreference = async (enabled, threshold) => {
+        await legacy.update(WORKBUDDY_SETTINGS_NS, {
+          autoSwitchAccount: enabled,
+          ...threshold === undefined ? {} : { autoSwitchThreshold: threshold },
+        })
+      }
       return
     }
-    legacySettingsAvailable = true
-    /** Section sources; each falls back to its own slice when its side unloads. */
-    const sources: { cn: () => Config, ai: () => Config } = {
-      cn: () => config,
-      ai: () => config,
-    }
-    /** Merge both sections into the whole config the rest of the plugin reads. */
-    const merged = (): Config => ({
-      ...sources.cn().authFile === undefined ? {} : { authFile: sources.cn().authFile },
-      ...sources.cn().probeConsent === undefined ? {} : { probeConsent: sources.cn().probeConsent },
-      ...sources.ai().authFileAI === undefined ? {} : { authFileAI: sources.ai().authFileAI },
-      ...sources.ai().useMaximumContextWindow === undefined ? {} : { useMaximumContextWindow: sources.ai().useMaximumContextWindow },
-      // Auto-switch is edited from the CN section only, but `merged()` is what
-      // every variant reads — so an international card shows the same values
-      // the CN card wrote, rather than a second copy that could drift.
-      ...sources.cn().autoSwitchAccount === undefined ? {} : { autoSwitchAccount: sources.cn().autoSwitchAccount },
-      ...sources.cn().autoSwitchThreshold === undefined ? {} : { autoSwitchThreshold: sources.cn().autoSwitchThreshold },
-    })
-    const applyMaximumContextWindow = (next: Config): void => {
-      const runtime = runtimes.find(candidate => candidate.variant.id !== CN_VARIANT.id)
-      if (runtime?.catalog.setUseMaximumContextWindow(next.useMaximumContextWindow === true)) runtime.invalidate()
-    }
-    const repointStores = (): void => {
-      const next = merged()
-      applyMaximumContextWindow(next)
-      for (const runtime of runtimes) {
-        runtime.store.setDesktopPath(configuredAuthFile(next, runtime.variant))
+    const modern = modernSettingsOf(settingsCtx.settings)
+    if (modern !== undefined) {
+      /**
+       * The live preferences as the host's own Config reports them.
+       *
+       * The forms layer is the single source of truth on a 0.2.x host: a write
+       * lands in the profile document and comes back through `describe()`, so
+       * nothing has to be mirrored in memory here (and a mirror is exactly how
+       * runtime and saved state drift apart). The persisted defaults already
+       * apply — the preference fields default to true/false/10 and the
+       * composition handed this plugin its resolved `config`.
+       */
+      let liveConfig: Config = {
+        ...plainConfigOf(config),
+        useMaximumContextWindow: plainConfigBoolean(config.useMaximumContextWindow) ?? true,
+        autoSwitchAccount: plainConfigBoolean(config.autoSwitchAccount) ?? false,
+        autoSwitchThreshold: plainConfigNumber(config.autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
       }
-    }
-    legacy.installSection(ctx, WORKBUDDY_SETTINGS_NS, CN_SECTION, config, {
-      setSource(source: () => Config) { sources.cn = source; current = merged },
-      onChange: repointStores,
-    })
-    legacy.installSection(ctx, WORKBUDDY_AI_SETTINGS_NS, AI_SECTION, config, {
-      setSource(source: () => Config) { sources.ai = source; current = merged },
-      onChange: repointStores,
-    })
-    // No install-time apply here: the real 0.1.5/0.1.6 `installSection` fires
-    // `onChange()` once synchronously at install (dsh-settings 0.1.6 calls it
-    // unconditionally right after `setSource`), so a restored preference
-    // already reaches `repointStores` through that first notification.
-    // Calling it again would only repeat the work.
-    setMaximumContextWindow = async enabled => {
-      await legacy.update(WORKBUDDY_AI_SETTINGS_NS, { useMaximumContextWindow: enabled })
-      return { state: 'updated' }
-    }
-    // Both fields live in the CN section, so one update carries them. The
-    // threshold is sent only when the caller named one: omitting it must leave
-    // the stored value alone rather than resetting it to the default.
-    setAutoSwitchPreference = async (enabled, threshold) => {
-      await legacy.update(WORKBUDDY_SETTINGS_NS, {
-        autoSwitchAccount: enabled,
-        ...threshold === undefined ? {} : { autoSwitchThreshold: threshold },
+      /** Whether {@link liveConfig} came from a settings descriptor. */
+      let liveConfigBound = false
+      /**
+       * Read this plugin's own entry out of the host's forms.
+       *
+       * The namespace on a 0.2.x host is the *profile entry id* — not the
+       * `SettingsNamespace` the 0.1.x sections were installed under — so it is
+       * whatever the user named this plugin in the profile composition.
+       * `describe()` hands out serialized forms and no fiber reference, so
+       * identity comes from the entry id the loader attached to this plugin's
+       * own fiber; the package-name literal is the only fallback.
+       */
+      const settingsEntryId = (): string | undefined => {
+        try {
+          const fiber = ctx.fiber as unknown as {
+            entry?: { options?: { id?: unknown }, id?: unknown }
+          } | undefined
+          const entry = fiber?.entry
+          const ownEntryId = entry?.options?.id ?? entry?.id
+          return resolveModernSettingsEntryId(
+            modern.describe(),
+            typeof ownEntryId === 'string' ? ownEntryId : undefined,
+          )
+        } catch (error: unknown) {
+          ctx.logger.warn(`dsh-workbuddy-connect: reading this plugin's settings entry failed: ${String(error)}`)
+          return undefined
+        }
+      }
+      /** Apply whatever the settings document now says. */
+      const applyModernConfig = (): void => {
+        if (!liveConfigBound) return
+        const runtime = runtimes.find(candidate => candidate.variant.id !== CN_VARIANT.id)
+        if (runtime?.catalog.setUseMaximumContextWindow(plainConfigBoolean(liveConfig.useMaximumContextWindow) === true)) runtime.invalidate()
+      }
+      setMaximumContextWindow = async enabled => {
+        const ns = settingsEntryId()
+        if (ns === undefined) return { state: 'failed', reason: 'no configurable settings entry for this plugin' }
+        try {
+          await modern.update(ns, { useMaximumContextWindow: enabled })
+          const value = modern.describe().find(entry => entry.ns === ns)?.value as Record<string, unknown> | undefined
+          if (plainConfigBoolean(value?.['useMaximumContextWindow']) !== enabled) {
+            return { state: 'failed', reason: 'the settings document did not accept the context-window preference' }
+          }
+        } catch (error: unknown) {
+          return { state: 'failed', reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }
+        }
+        liveConfig = { ...liveConfig, useMaximumContextWindow: enabled }
+        current = () => liveConfig
+        applyModernConfig()
+        return { state: 'updated' }
+      }
+      setAutoSwitchPreference = async (enabled, threshold) => {
+        const ns = settingsEntryId()
+        if (ns === undefined) throw new Error('no configurable settings entry for this plugin')
+        await modern.update(ns, {
+          autoSwitchAccount: enabled,
+          ...threshold === undefined ? {} : { autoSwitchThreshold: threshold },
+        })
+        const value = modern.describe().find(entry => entry.ns === ns)?.value as Record<string, unknown> | undefined
+        if (plainConfigBoolean(value?.['autoSwitchAccount']) !== enabled
+          || (threshold !== undefined && plainConfigNumber(value?.['autoSwitchThreshold']) !== threshold)) {
+          throw new Error('the settings document did not accept the automatic-switch preference')
+        }
+        liveConfig = {
+          ...liveConfig,
+          autoSwitchAccount: enabled,
+          ...threshold === undefined ? {} : { autoSwitchThreshold: threshold },
+        }
+        current = () => liveConfig
+      }
+      let retry: ReturnType<typeof setTimeout> | undefined
+      let retryIndex = 0
+      let bindingStopped = false
+      const retryDelays = [250, 500, 1000, 2000, 4000, 8000]
+      const clearRetry = (): void => {
+        if (retry !== undefined) clearTimeout(retry)
+        retry = undefined
+      }
+      /**
+       * Bind the live preferences once the loader has attached this plugin's
+       * profile entry. The entry can appear after the settings service starts,
+       * so a failed read backs off and retries, and document updates rebind.
+       */
+      const bindModernConfig = (): void => {
+        if (bindingStopped) return
+        try {
+          const ns = settingsEntryId()
+          const entry = ns === undefined ? undefined : modern.describe().find(desc => desc.ns === ns)
+          const schema = entry?.schema === undefined ? undefined : new z(entry.schema as never)
+          const dict = schema?.dict as Record<string, { type?: string }> | undefined
+          settingsAvailable = dict?.['useMaximumContextWindow']?.type === 'boolean'
+          if (settingsAvailable) {
+            const value = (entry?.value ?? {}) as Record<string, unknown>
+            liveConfig = {
+              ...liveConfig,
+              useMaximumContextWindow: plainConfigBoolean(value['useMaximumContextWindow']) ?? plainConfigBoolean(liveConfig.useMaximumContextWindow) ?? true,
+              autoSwitchAccount: plainConfigBoolean(value['autoSwitchAccount']) ?? plainConfigBoolean(liveConfig.autoSwitchAccount) ?? false,
+              autoSwitchThreshold: plainConfigNumber(value['autoSwitchThreshold']) ?? plainConfigNumber(liveConfig.autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
+            }
+            liveConfigBound = true
+            current = () => liveConfig
+            applyModernConfig()
+            clearRetry()
+            return
+          }
+        } catch (error: unknown) {
+          settingsAvailable = false
+          ctx.logger.warn(`dsh-workbuddy-connect: reading the stored context-window preference failed: ${String(error)}`)
+        }
+        if (retry === undefined && retryIndex < retryDelays.length) {
+          retry = setTimeout(() => {
+            retry = undefined
+            bindModernConfig()
+          }, retryDelays[retryIndex++])
+        }
+      }
+      settingsCtx.effect(() => () => {
+        bindingStopped = true
+        clearRetry()
+        settingsAvailable = false
       })
+      settingsCtx.effect(() => ctx.on('settings/document-updated', () => {
+        bindModernConfig()
+      }))
+      bindModernConfig()
+      return
     }
+    ctx.logger.warn('dsh-workbuddy-connect: host settings service has no installSection or SettingsForms API; per-variant settings and the maximum-context preference are unavailable')
   })
 
   ctx.effect(() => () => {

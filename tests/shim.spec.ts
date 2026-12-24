@@ -7,6 +7,7 @@ import { WorkBuddyCredentialStore } from '../src/auth.ts'
 import { WorkBuddyAccountStore } from '../src/accounts-store.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { WorkBuddyQuotaStore, quotaAccountOf } from '../src/quota-state.ts'
+import { isFetchBlockedPort } from '../src/loopback.ts'
 import { createWorkBuddyShim, type WorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyChatResult } from '../src/upstream.ts'
 import { CN_VARIANT } from '../src/variants.ts'
@@ -222,6 +223,9 @@ describe('WorkBuddy shim', () => {
   it('binds loopback only', async () => {
     const harness = await startShim(() => ({ ok: false, status: 500, kind: 'server', message: 'unused' }))
     expect(harness.shim.baseUrl()).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    // A port on fetch's bad-port list would make every real request fail
+    // before a socket is opened; the shim must never settle on one.
+    expect(isFetchBlockedPort(Number(new URL(harness.shim.baseUrl()).port))).toBe(false)
   })
 
   it('rejects a non-loopback Host header (DNS rebinding)', async () => {

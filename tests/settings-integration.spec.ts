@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import LlmRuntime, { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import * as WorkBuddy from '../src/index.ts'
 import { LegacySettingsService } from './helpers/legacy-settings.ts'
@@ -21,6 +24,63 @@ class MemorySettings extends LegacySettingsService {
       read: () => ({}),
       persist: () => Promise.resolve(),
     })
+  }
+}
+
+/**
+ * A modern DSH 0.2.x SettingsForms double: no `installSection`, only
+ * `describe`/`update`, keyed by profile entry id. `update` persists into the
+ * in-memory value and emits `settings/document-updated` like the real service.
+ */
+class ModernSettings {
+  values: Record<string, unknown> = {}
+  revision = 0
+  entryVisible = true
+
+  constructor(
+    private readonly ctx: Context,
+    readonly ns = 'dsh-workbuddy-connect',
+  ) {}
+
+  describe(): unknown[] {
+    if (!this.entryVisible) return []
+    return [{
+      ns: this.ns,
+      autoGenerate: true,
+      schema: WorkBuddy.Config.toJSON(),
+      value: {
+        useMaximumContextWindow: true,
+        autoSwitchAccount: false,
+        autoSwitchThreshold: 10,
+        ...this.values,
+      },
+      revision: this.revision,
+      applies: 'live',
+    }]
+  }
+
+  async update(ns: string, patch: object): Promise<void> {
+    if (ns !== this.ns) throw new Error(`No configurable plugin entry "${ns}"`)
+    this.values = { ...this.values, ...patch as Record<string, unknown> }
+    this.revision += 1
+    ;(this.ctx as unknown as { emit(event: string, ...args: unknown[]): void })
+      .emit('settings/document-updated', ns, this.revision)
+  }
+}
+
+/** Stands in for the host webServer so apply()'s real routes are callable. */
+class FakeWebServer extends Service {
+  static current: FakeWebServer | undefined
+  readonly routes = new Map<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'webServer')
+    FakeWebServer.current = this
+  }
+
+  register(route: { kind: string, path: string, handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }): () => void {
+    this.routes.set(route.path, route.handler)
+    return () => { this.routes.delete(route.path) }
   }
 }
 
@@ -713,5 +773,103 @@ describe('WorkBuddy Host settings integration', () => {
     expect(text).not.toContain('Normalized copy (read-only;')
     expect(text).not.toContain(hostPath)
     expect(JSON.stringify(body)).toContain('data:image/png;base64,AQID')
+  })
+
+  /**
+   * DSH 0.2.x replaced the section API with SettingsForms: the preference has
+   * to be read from this plugin's own profile entry, written through
+   * `update`, and rebound when the document changes — without any section
+   * being installed.
+   */
+  it('binds modern SettingsForms preferences, persists the context-window toggle, and follows document updates', async () => {
+    root = await mkdtemp(join(tmpdir(), 'workbuddy-modern-settings-'))
+    vi.stubEnv('DSH_HOME', root)
+    const aiFile = join(root, 'ai.info')
+    await writeFile(aiFile, credentialDocument('www.workbuddy.ai'))
+    vi.stubEnv('WORKBUDDY_AUTH_FILE', join(root, 'absent-cn.info'))
+    vi.stubEnv('WORKBUDDY_AI_AUTH_FILE', aiFile)
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith('http://127.0.0.1')) return realFetch(url, init)
+      throw new Error('offline in tests')
+    }))
+    const ctx = new Context()
+    context = ctx
+    await ctx.plugin(LlmRuntime)
+    const settings = new ModernSettings(ctx)
+    ctx.provide('settings', settings as never)
+    await ctx.plugin(FakeWebServer)
+    await ctx.plugin(WorkBuddy, {})
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels('workbuddy-ai')).length).toBeGreaterThan(0)
+    })
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.resolveModelInfo('workbuddy-ai', 'deepseek-v4.1-flash')).context?.contextWindow).toBe(1_000_000)
+    })
+
+    const routes = FakeWebServer.current!.routes
+    const server = createServer((req, res) => {
+      const handler = routes.get(new URL(req.url ?? '/', 'http://127.0.0.1').pathname)
+      if (handler === undefined) { res.writeHead(404).end('{}'); return }
+      void handler(req, res)
+    })
+    await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const status = await (await realFetch(`http://127.0.0.1:${String(port)}/plugins/dsh-workbuddy-connect/ai/status`, {
+        headers: { host: `127.0.0.1:${String(port)}` },
+      })).json() as { probeKey: string, useMaximumContextWindow?: boolean }
+      expect(status.useMaximumContextWindow).toBe(true)
+
+      const probe = await realFetch(`http://127.0.0.1:${String(port)}/plugins/dsh-workbuddy-connect/ai/probe`, {
+        method: 'POST',
+        headers: {
+          host: `127.0.0.1:${String(port)}`,
+          'content-type': 'application/json',
+          'x-workbuddy-probe-key': status.probeKey,
+        },
+        body: JSON.stringify({ action: 'set-maximum-context-window', enabled: false }),
+      })
+      expect(await probe.json()).toEqual({ state: 'updated' })
+      expect(settings.values['useMaximumContextWindow']).toBe(false)
+      await vi.waitFor(async () => {
+        expect((await ctx.llm.resolveModelInfo('workbuddy-ai', 'deepseek-v4.1-flash')).context?.contextWindow).toBe(300_000)
+      })
+
+      // A write landing in the settings document rebinds the live value.
+      await settings.update('dsh-workbuddy-connect', { useMaximumContextWindow: true })
+      await vi.waitFor(async () => {
+        expect((await ctx.llm.resolveModelInfo('workbuddy-ai', 'deepseek-v4.1-flash')).context?.contextWindow).toBe(1_000_000)
+      })
+    } finally {
+      await new Promise<void>(resolve => { server.close(() => resolve()) })
+    }
+  })
+
+  it('retries binding the modern settings entry when the loader attaches it late', async () => {
+    root = await mkdtemp(join(tmpdir(), 'workbuddy-modern-late-'))
+    vi.stubEnv('DSH_HOME', root)
+    const aiFile = join(root, 'ai.info')
+    await writeFile(aiFile, credentialDocument('www.workbuddy.ai'))
+    vi.stubEnv('WORKBUDDY_AUTH_FILE', join(root, 'absent-cn.info'))
+    vi.stubEnv('WORKBUDDY_AI_AUTH_FILE', aiFile)
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline in tests') }))
+    const ctx = new Context()
+    context = ctx
+    await ctx.plugin(LlmRuntime)
+    const settings = new ModernSettings(ctx)
+    settings.entryVisible = false
+    settings.values = { useMaximumContextWindow: false }
+    ctx.provide('settings', settings as never)
+    await ctx.plugin(WorkBuddy, {})
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels('workbuddy-ai')).length).toBeGreaterThan(0)
+    })
+    // The entry shows up after the plugin has already started; the retry binds
+    // it and applies the stored opt-out without a restart.
+    settings.entryVisible = true
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.resolveModelInfo('workbuddy-ai', 'deepseek-v4.1-flash')).context?.contextWindow).toBe(300_000)
+    }, { timeout: 3_000 })
   })
 })

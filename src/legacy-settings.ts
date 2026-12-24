@@ -77,3 +77,57 @@ export function legacySettingsOf(settings: unknown): LegacySettingsApi | undefin
   if (typeof candidate.update !== 'function') return undefined
   return settings as unknown as LegacySettingsApi
 }
+
+/** One SettingsForms descriptor row, narrowed to what this plugin reads. */
+export interface ModernSettingsDescriptor {
+  /** Profile entry id, e.g. `dsh-workbuddy-connect`. */
+  ns: string
+  /** Serialized volatile form schema (`volatileForm(schema).toJSON()`). */
+  schema?: unknown
+  /** Projected live value of the entry's volatile fields. */
+  value?: unknown
+}
+
+/** The two members of the DSH 0.2.x SettingsForms service this plugin drives. */
+export interface ModernSettingsApi {
+  describe(options?: { redactSecrets?: boolean }): ModernSettingsDescriptor[]
+  update(ns: string, patch: object, expectedRevision?: number): Promise<void>
+}
+
+/**
+ * Narrow one host settings service to the modern DSH 0.2.x SettingsForms API,
+ * or `undefined` when this host's generation does not carry it.
+ *
+ * `installSection` being absent is part of the probe: a legacy service that
+ * also happens to expose `describe`/`update` must keep driving the section
+ * path, not be mistaken for the forms facade.
+ */
+export function modernSettingsOf(settings: unknown): ModernSettingsApi | undefined {
+  if (typeof settings !== 'object' || settings === null) return undefined
+  const candidate = settings as { installSection?: unknown; describe?: unknown; update?: unknown }
+  if (typeof candidate.installSection === 'function') return undefined
+  if (typeof candidate.describe !== 'function') return undefined
+  if (typeof candidate.update !== 'function') return undefined
+  return settings as unknown as ModernSettingsApi
+}
+
+/**
+ * Resolve this plugin's own profile entry id from SettingsForms descriptors.
+ *
+ * The real `describe()` hands out serialized form schemas and carries no
+ * fiber reference, so identity comes from the entry id the loader attached
+ * to this plugin's own fiber (`ctx.fiber.entry.options.id`; the tree-qualified
+ * `entry.id` includes parent prefixes that SettingsForms does not use). The
+ * package-name literal is the only fallback, for hosts where the plugin was
+ * loaded programmatically and carries no entry: entry ids are unique per
+ * composition, so the literal can only name this plugin. Neither route
+ * matching an entry that is served answers `undefined` — never a guess,
+ * because a wrong guess silently writes another plugin's configuration.
+ */
+export function resolveModernSettingsEntryId(
+  descriptors: readonly { ns: string }[],
+  ownEntryId: string | undefined,
+): string | undefined {
+  if (ownEntryId !== undefined) return descriptors.find(row => row.ns === ownEntryId)?.ns
+  return descriptors.find(row => row.ns === 'dsh-workbuddy-connect')?.ns
+}
