@@ -83,6 +83,8 @@ export interface WorkBuddyCheckinStatus {
   endTime?: string
   /** Why the state is `unknown`; absent otherwise. */
   reason?: string
+  /** Upstream business or HTTP status code, for targeted 401 retry. */
+  code?: number
 }
 
 /** What one claim attempt did. */
@@ -90,16 +92,22 @@ export interface WorkBuddyCheckinClaim {
   /**
    * `claimed` — the upstream accepted the claim.
    * `already` — the upstream refused it because today is already taken.
-   * `unavailable` — no activity is running for this account.
+   * `unavailable` — the upstream reports this account is not eligible (code 1002).
    * `failed` — anything else; `reason` says what.
    */
   state: 'claimed' | 'already' | 'unavailable' | 'failed'
   /** Credits the claim paid, or that today already paid, when known. */
   credit?: number
+  bonusCredit?: number
+  /** Daily reward amount echoed on some claim responses. */
+  dailyCredit?: number
+  creditDelayed?: boolean
   streakDays?: number
   isStreakDay?: boolean
   /** The upstream's own words (or a local diagnosis) for a non-claim. */
   reason?: string
+  /** Upstream business or HTTP status code, for targeted 401 retry. */
+  code?: number
 }
 
 /** How a request is performed; injectable so tests never touch the network. */
@@ -110,13 +118,24 @@ export type CheckinFetch = (
   signal: AbortSignal,
 ) => Promise<{ status: number; document: unknown; text: string }>
 
-/** The default transport: one JSON POST with a timeout. */
+/**
+ * Official desktop client User-Agent for check-in calls. WorkBuddy 5.12+ sends
+ * `WORKBUDDY_CLIENT_USER_AGENT` on these two endpoints; honouring an explicitly
+ * configured one keeps requests aligned without guessing a build string.
+ */
+function checkinHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  const headers = workbuddyBillingHeaders(credential)
+  const ua = process.env.WORKBUDDY_CLIENT_USER_AGENT?.trim()
+  if (ua !== undefined && ua !== '' && /^[\x20-\x7E]+$/u.test(ua)) headers['User-Agent'] = ua
+  return headers
+}
+
+/** The default transport: one JSON POST, honouring the caller's signal. */
 async function fetchJson(
   region: WorkBuddyRegion,
   path: string,
   credential: WorkBuddyCredential,
   signal: AbortSignal,
-  timeoutMs: number,
 ): Promise<{ status: number; document: unknown; text: string }> {
   // Delegates to the upstream client's own billing headers and envelope
   // reader. Both are shared rather than copied: the gateway splits accounts by
@@ -125,7 +144,7 @@ async function fetchJson(
   // future header change cannot reach chat and check-in separately.
   const response = await fetch(`${CHECKIN_BASES[region]}${path}`, {
     method: 'POST',
-    headers: workbuddyBillingHeaders(credential),
+    headers: checkinHeaders(credential),
     body: JSON.stringify({}),
     signal,
   })
@@ -187,7 +206,7 @@ export function interpretCheckinStatus(
   response: { status: number; document: unknown; text: string },
 ): WorkBuddyCheckinStatus {
   if (response.status !== 200) {
-    return { state: 'unknown', reason: `status ${response.status}` }
+    return { state: 'unknown', reason: `status ${response.status}`, code: response.status }
   }
   const envelope = isRecord(response.document) ? response.document : undefined
   if (envelope === undefined) {
@@ -195,7 +214,7 @@ export function interpretCheckinStatus(
   }
   const code = numberAt(envelope, 'code')
   if (code !== undefined && code !== 0) {
-    return { state: 'unknown', reason: `code ${code}${typeof envelope['msg'] === 'string' ? `: ${(envelope['msg'] as string).slice(0, 160)}` : ''}` }
+    return { state: 'unknown', reason: `code ${code}${typeof envelope['msg'] === 'string' ? `: ${(envelope['msg'] as string).slice(0, 160)}` : ''}`, code }
   }
   const activity = activityOf(response.document)
   if (activity === undefined) {
@@ -213,9 +232,13 @@ export function interpretCheckinStatus(
     ...streakDays === undefined ? {} : { streakDays },
     ...endTime === undefined ? {} : { endTime },
   }
-  if (activity['active'] === false) return { state: 'unavailable', ...detail }
   if (activity['today_checked_in'] === true) return { state: 'checked-in', ...detail }
-  if (activity['active'] === true) return { state: 'claimable', ...detail }
+  if (activity['active'] === false) return { state: 'unavailable', ...detail }
+  // Claiming is a write: require BOTH halves of the state to be explicit rather
+  // than treating a missing `today_checked_in` as "not checked in yet".
+  if (activity['active'] === true && activity['today_checked_in'] === false) {
+    return { state: 'claimable', ...detail }
+  }
   // `active` absent or of an unexpected type: the activity exists but its
   // state is unreadable, which is not the same as "nothing to claim".
   return { state: 'unknown', reason: 'activity state was not readable', ...detail }
@@ -234,7 +257,7 @@ export function interpretCheckinClaim(
   response: { status: number; document: unknown; text: string },
 ): WorkBuddyCheckinClaim {
   if (response.status !== 200) {
-    return { state: 'failed', reason: `status ${response.status}` }
+    return { state: 'failed', reason: `status ${response.status}`, code: response.status }
   }
   if (!isRecord(response.document)) {
     return { state: 'failed', reason: `non-JSON response: ${response.text.slice(0, 160)}` }
@@ -242,20 +265,40 @@ export function interpretCheckinClaim(
   const envelope = response.document
   const code = numberAt(envelope, 'code')
   const message = typeof envelope['msg'] === 'string' ? envelope['msg'] : undefined
+  // Official 5.13+ status codes (mapCheckinStatus in main/account.js):
+  // 1001 = already claimed, 1002 = not eligible, 1003 = event ended. Branch on
+  // the code first; never let broad words like "has been" turn an expired
+  // session ("session has been expired") into "already checked in".
+  if (code === 1001) {
+    return { state: 'already', ...message === undefined ? {} : { reason: message.slice(0, 200) }, code }
+  }
+  if (code === 1002) {
+    return { state: 'unavailable', ...message === undefined ? {} : { reason: message.slice(0, 200) }, code }
+  }
   if (code !== undefined && code !== 0) {
-    const already = /(already|重复|已签|已领取|已签到|has been|duplicate)/iu.test(message ?? '')
+    const already = /(already|重复|已签|已领取|已签到|duplicate)/iu.test(message ?? '')
     return {
       state: already ? 'already' : 'failed',
       ...message === undefined ? {} : { reason: message.slice(0, 200) },
+      code,
     }
   }
-  const data = isRecord(envelope['data']) ? envelope['data'] : envelope
-  const credit = numberAt(data, 'credit')
-  const streakDays = numberAt(data, 'streak_days')
-  const isStreakDay = data['is_streak_day']
+  // 5.13+ CloudAccountRepo reads credit fields off the top-level response
+  // object (`{code:0, credit, daily_credit, ...}`); older endpoints nest them
+  // under `data`. Accept either without dropping the other shape's fields.
+  const data = isRecord(envelope['data']) ? envelope['data'] : undefined
+  const credit = (data === undefined ? undefined : numberAt(data, 'credit')) ?? numberAt(envelope, 'credit')
+  const bonusCredit = (data === undefined ? undefined : numberAt(data, 'bonus_credit')) ?? numberAt(envelope, 'bonus_credit')
+  const dailyCredit = (data === undefined ? undefined : numberAt(data, 'daily_credit')) ?? numberAt(envelope, 'daily_credit')
+  const creditDelayed = (data === undefined ? undefined : data['credit_delayed']) ?? envelope['credit_delayed']
+  const streakDays = (data === undefined ? undefined : numberAt(data, 'streak_days')) ?? numberAt(envelope, 'streak_days')
+  const isStreakDay = (data === undefined ? undefined : data['is_streak_day']) ?? envelope['is_streak_day']
   return {
     state: 'claimed',
     ...credit === undefined ? {} : { credit },
+    ...bonusCredit === undefined ? {} : { bonusCredit },
+    ...dailyCredit === undefined ? {} : { dailyCredit },
+    ...typeof creditDelayed === 'boolean' ? { creditDelayed } : {},
     ...streakDays === undefined ? {} : { streakDays },
     ...typeof isStreakDay === 'boolean' ? { isStreakDay } : {},
   }
@@ -268,6 +311,32 @@ export interface CheckinOptions {
   /** Transport override; tests inject a deterministic one. */
   send?: CheckinFetch
   timeoutMs?: number
+  /** External cancellation signal from a sweep's total budget or shutdown. */
+  signal?: AbortSignal
+}
+
+function linkedController(timeoutMs: number, external?: AbortSignal): { controller: AbortController, dispose: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs)
+  const onExternalAbort = (): void => { controller.abort(external?.reason) }
+  if (external !== undefined) {
+    if (external.aborted) controller.abort(external.reason)
+    else external.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  return {
+    controller,
+    dispose: () => {
+      clearTimeout(timer)
+      external?.removeEventListener('abort', onExternalAbort)
+    },
+  }
+}
+
+function transportReason(prefix: string, error: unknown): string {
+  const text = error instanceof Error && error.name === 'TimeoutError'
+    ? 'request timed out'
+    : String(error)
+  return `${prefix}: ${text.slice(0, 160)}`
 }
 
 /**
@@ -281,17 +350,16 @@ export async function readCheckinStatus(
   options: CheckinOptions,
 ): Promise<WorkBuddyCheckinStatus> {
   const timeoutMs = options.timeoutMs ?? CHECKIN_TIMEOUT_MS
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const { controller, dispose } = linkedController(timeoutMs, options.signal)
   try {
     const send = options.send ?? ((region, path, cred, signal) =>
-      fetchJson(region, path, cred, signal, timeoutMs))
+      fetchJson(region, path, cred, signal))
     const response = await send(options.region, CHECKIN_STATUS_PATH[options.region], credential, controller.signal)
     return interpretCheckinStatus(response)
   } catch (error: unknown) {
-    return { state: 'unknown', reason: `transport error: ${String(error).slice(0, 160)}` }
+    return { state: 'unknown', reason: transportReason('transport error', error) }
   } finally {
-    clearTimeout(timer)
+    dispose()
   }
 }
 
@@ -308,17 +376,16 @@ export async function claimCheckin(
   options: CheckinOptions,
 ): Promise<WorkBuddyCheckinClaim> {
   const timeoutMs = options.timeoutMs ?? CHECKIN_TIMEOUT_MS
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const { controller, dispose } = linkedController(timeoutMs, options.signal)
   try {
     const send = options.send ?? ((region, path, cred, signal) =>
-      fetchJson(region, path, cred, signal, timeoutMs))
+      fetchJson(region, path, cred, signal))
     const response = await send(options.region, CHECKIN_CLAIM_PATH, credential, controller.signal)
     return interpretCheckinClaim(response)
   } catch (error: unknown) {
-    return { state: 'failed', reason: `transport error: ${String(error).slice(0, 160)}` }
+    return { state: 'failed', reason: transportReason('transport error', error) }
   } finally {
-    clearTimeout(timer)
+    dispose()
   }
 }
 

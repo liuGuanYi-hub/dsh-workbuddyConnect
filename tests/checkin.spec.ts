@@ -105,9 +105,15 @@ describe('interpretCheckinStatus', () => {
     expect(interpretCheckinStatus({ status: 500, document: { code: 500 }, text: '{}' }).state).toBe('unknown')
     expect(interpretCheckinStatus({ status: 200, document: undefined, text: '<html>' }).state).toBe('unknown')
     expect(interpretCheckinStatus(response({ code: 401, msg: 'unauthorized' })).state).toBe('unknown')
-    // An active activity whose state is unreadable is still not a no-op.
-    expect(interpretCheckinStatus(response({ code: 0, data: { active: true } })).state).toBe('claimable')
+    // An active activity whose state is unreadable must not be claimed blindly.
+    expect(interpretCheckinStatus(response({ code: 0, data: { active: true } })).state).toBe('unknown')
     expect(interpretCheckinStatus(response({ code: 0, data: { today_checked_in: 'yes' } })).state).toBe('unknown')
+  })
+
+  it('requires both active and today_checked_in to be explicit before claiming', () => {
+    expect(interpretCheckinStatus(response({ code: 0, data: { active: true, today_checked_in: false } })).state).toBe('claimable')
+    expect(interpretCheckinStatus(response({ code: 0, data: { active: true, today_checked_in: undefined } })).state).toBe('unknown')
+    expect(interpretCheckinStatus(response({ code: 0, data: { active: undefined, today_checked_in: false } })).state).toBe('unknown')
   })
 })
 
@@ -128,7 +134,21 @@ describe('interpretCheckinClaim', () => {
 
   it('keeps an unrecognised refusal as a failure with its message', () => {
     const claim = interpretCheckinClaim(response({ code: 1003, msg: 'activity ended' }))
-    expect(claim).toEqual({ state: 'failed', reason: 'activity ended' })
+    expect(claim).toMatchObject({ state: 'failed', reason: 'activity ended', code: 1003 })
+  })
+
+  it('classifies the official 5.13+ refusal codes without guessing from prose', () => {
+    expect(interpretCheckinClaim(response({ code: 1001, msg: 'already checked in' }))).toMatchObject({ state: 'already', code: 1001 })
+    expect(interpretCheckinClaim(response({ code: 1002, msg: 'not eligible' }))).toMatchObject({ state: 'unavailable', code: 1002 })
+    // "session has been expired" must never be mistaken for "already claimed".
+    expect(interpretCheckinClaim(response({ code: 401, msg: 'session has been expired' }))).toMatchObject({ state: 'failed', code: 401 })
+  })
+
+  it('reads top-level credit fields from the 5.13+ claim response', () => {
+    const claim = interpretCheckinClaim(response({
+      code: 0, credit: 100, daily_credit: 80, bonus_credit: 20, streak_days: 4, is_streak_day: true, credit_delayed: false,
+    }))
+    expect(claim).toMatchObject({ state: 'claimed', credit: 100, dailyCredit: 80, bonusCredit: 20, streakDays: 4, isStreakDay: true, creditDelayed: false })
   })
 
   it('reports transport-shaped answers as failures', () => {
@@ -176,5 +196,37 @@ describe('readCheckinStatus / claimCheckin', () => {
     })
     expect(paths).toEqual(['/v2/billing/meter/daily-checkin'])
     expect(claim).toMatchObject({ state: 'claimed', credit: 50 })
+  })
+
+  it('forwards the sweep signal to the underlying fetch', async () => {
+    let observed: AbortSignal | undefined
+    const controller = new AbortController()
+    await readCheckinStatus(credential(), {
+      region: 'global',
+      signal: controller.signal,
+      send: async (_region, _path, _cred, signal) => {
+        observed = signal
+        return response({ code: 0, data: { active: false } })
+      },
+    })
+    expect(observed).toBeDefined()
+    expect(observed?.aborted).toBe(false)
+    expect(observed).not.toBe(controller.signal)
+    // The linked signal aborts while the call is in flight; disposal removes
+    // the listener so aborting the caller's controller afterwards has no effect.
+    let abortedInFlight = false
+    const pending = readCheckinStatus(credential(), {
+      region: 'global',
+      signal: controller.signal,
+      send: async (_region, _path, _cred, signal) => {
+        await new Promise<void>(resolve => {
+          signal.addEventListener('abort', () => { abortedInFlight = true; resolve() }, { once: true })
+        })
+        return response({ code: 0, data: { active: false } })
+      },
+    })
+    controller.abort(new Error('sweep cancelled'))
+    await pending
+    expect(abortedInFlight).toBe(true)
   })
 })

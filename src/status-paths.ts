@@ -177,6 +177,8 @@ export interface WorkBuddyWebQuotaCheckSection {
 export interface WorkBuddyWebCheckinRow {
   /** Slot id this row belongs to. */
   id: string
+  /** Account identity key (`uid:enterpriseId`), used to label unparked accounts. */
+  accountKey?: string
   /** The account's display name at check time, for a stable row label. */
   label?: string
   /**
@@ -208,8 +210,12 @@ export interface WorkBuddyWebCheckinRow {
 export interface WorkBuddyWebCheckinSection {
   /** When the most recent sweep finished, epoch milliseconds; 0 if never. */
   checkedAt: number
+  /** Whether the last sweep was automatic or manual, when known. */
+  trigger?: 'manual' | 'auto'
   /** Whether a sweep is running right now, so the card can disable its button. */
   running: boolean
+  /** Whether the daily automatic check-in switch is enabled (off by default). */
+  autoEnabled?: boolean
   rows: readonly WorkBuddyWebCheckinRow[]
 }
 
@@ -297,7 +303,7 @@ export interface WorkBuddyProbeAction {
    * because both decide which account every later request is billed to — the
    * same authority the accounts route guards, for the same reason.
    */
-  action: 'probe' | 'clear' | 'refresh' | 'set-maximum-context-window' | 'set-model-visibility' | 'check-quota' | 'checkin' | 'set-auto-switch' | 'auto-switch-now'
+  action: 'probe' | 'clear' | 'refresh' | 'set-maximum-context-window' | 'set-model-visibility' | 'check-quota' | 'checkin' | 'set-auto-checkin' | 'set-auto-switch' | 'auto-switch-now'
   /**
    * Target model id; required for `probe` and `set-model-visibility`.
    *

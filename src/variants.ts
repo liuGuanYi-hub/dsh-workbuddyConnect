@@ -88,6 +88,8 @@ export interface WorkBuddyVariant {
    * while the chat path writes the latter.
    */
   quotaCheckFilename: string
+  /** Basename of the plugin-owned persisted daily check-in record file. */
+  checkinFilename?: string
   /** Same-origin status route consumed by this variant's card. */
   statusPath: string
   /** Same-origin probe-control route consumed by this variant's card. */
@@ -157,6 +159,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
     visibilityFilename: '.workbuddy-model-visibility.json',
     quotaFilename: '.workbuddy-quota-state.json',
     quotaCheckFilename: '.workbuddy-quota-check.json',
+    checkinFilename: '.workbuddy-checkin.json',
     statusPath: WORKBUDDY_STATUS_PATH,
     probePath: WORKBUDDY_PROBE_PATH,
   },
@@ -190,6 +193,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
     visibilityFilename: '.workbuddy-ai-model-visibility.json',
     quotaFilename: '.workbuddy-ai-quota-state.json',
     quotaCheckFilename: '.workbuddy-ai-quota-check.json',
+    checkinFilename: '.workbuddy-ai-checkin.json',
     statusPath: WORKBUDDY_AI_STATUS_PATH,
     probePath: WORKBUDDY_AI_PROBE_PATH,
   },

@@ -1078,7 +1078,7 @@ function ProbeSection({ probe, models, t, onDetect, onClear, busy }: {
  * Rendered only when the status document carries an account section, so a host
  * without an account store shows no controls rather than dead ones.
  */
-function AccountSection({ section, busyId, onCapture, onUse, onRename, onRemove, checkin, busy, onCheckin, t }: {
+function AccountSection({ section, busyId, onCapture, onUse, onRename, onRemove, checkin, busy, onCheckin, onToggleAuto, currentNickname, t }: {
   section: WorkBuddyWebAccountsSection
   /** The account id (or `capture`) with a write in flight, if any. */
   busyId: string | undefined
@@ -1095,7 +1095,9 @@ function AccountSection({ section, busyId, onCapture, onUse, onRename, onRemove,
   checkin: { section: WorkBuddyWebCheckinSection | undefined } | undefined
   /** True while any card-wide request is in flight. */
   busy: boolean
-  onCheckin: () => void
+  onCheckin: () => void | Promise<void>
+  onToggleAuto: (enabled: boolean) => void
+  currentNickname?: string
   t: WorkBuddyPluginCardInjected['t']
 }): React.ReactNode {
   const anyBusy = busyId !== undefined
@@ -1295,8 +1297,10 @@ function AccountSection({ section, busyId, onCapture, onUse, onRename, onRemove,
           <CheckinSection
             section={checkin.section}
             accounts={section.accounts}
+            {...(currentNickname === undefined ? {} : { currentNickname })}
             busy={busy || anyBusy}
             onCheckin={onCheckin}
+            onToggleAuto={onToggleAuto}
             t={t}
           />
           )}
@@ -1654,36 +1658,28 @@ function AutoSwitchSection({ section, accounts, busy, onToggle, onCheckNow, t }:
   )
 }
 
-function CheckinSection({ section, accounts, busy, onCheckin, t }: {
-  /** The last sweep, or undefined when none has run in this process. */
-  section: WorkBuddyWebCheckinSection | undefined  /** The parked accounts, for row names and the count the confirm asks about. */
+function CheckinSection({ section, accounts, currentNickname, busy, onCheckin, onToggleAuto, t }: {
+  /** The check-in section (carries autoEnabled even before the first sweep). */
+  section: WorkBuddyWebCheckinSection | undefined
   accounts: readonly WorkBuddyWebAccount[]
+  /** Nickname of the signed-in account for labeling an unparked desktop row. */
+  currentNickname?: string
   busy: boolean
-  onCheckin: () => void
+  onCheckin: () => void | Promise<void>
+  onToggleAuto: (enabled: boolean) => void
   t: WorkBuddyPluginCardInjected['t']
 }): React.ReactNode {
   const [confirming, setConfirming] = useState(false)
-  // `busy` is card-wide, so the button's own label needs the same armed/released
-  // discipline the quota sweep uses: without it a click that batched with an
-  // unrelated refresh would drop "checking in…" before anything was sent.
+  // Local running state is released directly by the POST completion promise
+  // (via `busy`), never by waiting for a 60-second poll to observe `running: true`.
   const [running, setRunning] = useState(false)
-  const armed = useRef(false)
-  const isRunning = section?.running === true || running
+  const isRunning = section?.running === true || running || busy
   useEffect(() => {
-    if (!running) return
-    if (section?.running === true) {
-      armed.current = true
-      return
-    }
-    if (!armed.current) return
-    armed.current = false
-    setRunning(false)
-  }, [running, section?.running])
+    if (!busy && section?.running !== true && running) setRunning(false)
+  }, [busy, running, section?.running])
   const nameOf = (row: WorkBuddyWebCheckinRow): string => {
     const account = accounts.find(candidate => candidate.id === row.id)
-    // The live row's name first, for the same reason the quota rows use it: a
-    // sweep taken before a rename would otherwise keep the old name.
-    return account?.label ?? account?.nickname ?? row.label ?? row.id
+    return account?.label ?? account?.nickname ?? row.label ?? (row.id.startsWith('desktop-') ? currentNickname : undefined) ?? row.id
   }
   /** What one row says: a short chip for the state the sweep reached. */
   const chipOf = (row: WorkBuddyWebCheckinRow): { key: 'checkinClaimed' | 'checkinClaimedUnknown' | 'checkinToday' | 'checkinNoActivity' | 'checkinUnknown' | 'checkinFailed'; credit?: number } => {
@@ -1748,12 +1744,26 @@ function CheckinSection({ section, accounts, busy, onCheckin, t }: {
           </span>
         </div>
       )}
-      {section === undefined || section.rows.length > 0 || accounts.length > 0 ? null : (
+      {section === undefined || section.rows.length > 0 || accounts.length > 0 || currentNickname !== undefined ? null : (
         <p style={bodyStyle}>{t('quotaCheckEmpty')}</p>
       )}
+      {section?.autoEnabled !== undefined ? (
+        <label style={{ ...bodyStyle, display: 'flex', alignItems: 'center', gap: 8 }} title={t('checkinAutoHint')}>
+          <input
+            type="checkbox"
+            checked={section.autoEnabled}
+            disabled={busy || isRunning}
+            onChange={event => onToggleAuto(event.target.checked)}
+          />
+          <span>{t('checkinAutoEnable')}</span>
+        </label>
+      ) : null}
+      {section?.autoEnabled !== undefined ? (
+        <p style={modelRateStyle}>{t('checkinAutoHint')}</p>
+      ) : null}
       {confirming ? (
         <div style={confirmBoxStyle}>
-          <p style={bodyStyle}>{t('checkinConfirm', { count: accounts.length })}</p>
+          <p style={bodyStyle}>{t('checkinConfirm', { count: Math.max(1, accounts.length + (currentNickname !== undefined ? 1 : 0)) })}</p>
           <div style={confirmRowStyle}>
             <button type="button" style={buttonStyle} onClick={() => { setConfirming(false) }}>
               {t('cancel')}
@@ -1762,11 +1772,21 @@ function CheckinSection({ section, accounts, busy, onCheckin, t }: {
               type="button"
               style={primaryButtonStyle}
               disabled={isRunning}
-              onClick={() => {
-                setConfirming(false)
-                setRunning(true)
-                onCheckin()
-              }}
+                onClick={() => {
+                  setConfirming(false)
+                  setRunning(true)
+                  // `onCheckin` wraps the async `control` promise; release local
+                  // running state directly when it settles so the button can
+                  // never stay stuck on "Checking in…" when the sweep finished
+                  // between two 60s polls.
+                  try {
+                    void Promise.resolve(onCheckin()).finally(() => {
+                      setRunning(false)
+                    })
+                  } catch {
+                    setRunning(false)
+                  }
+                }}
             >
               {t('checkinConfirmAction')}
             </button>
@@ -1777,7 +1797,7 @@ function CheckinSection({ section, accounts, busy, onCheckin, t }: {
           <button
             type="button"
             style={buttonStyle}
-            disabled={isRunning || busy || accounts.length === 0}
+            disabled={isRunning || busy}
             onClick={() => { setConfirming(true) }}
           >
             {isRunning ? t('checkinChecking') : t('checkinStart')}
@@ -1999,7 +2019,7 @@ export function WorkBuddyPluginCard({ t, variant = CN_CARD_VARIANT }: WorkBuddyP
    * the host never accepts a prompt, a sentinel, or a model outside its own
    * catalog from here.
    */
-  const control = useCallback(async (action: { action: 'probe'; model: string } | { action: 'clear' } | { action: 'set-maximum-context-window'; enabled: boolean } | { action: 'set-model-visibility'; model: string; visible: boolean; account: string } | { action: 'check-quota' } | { action: 'checkin' } | { action: 'set-auto-switch'; enabled: boolean; threshold?: number } | { action: 'auto-switch-now' }): Promise<void> => {
+  const control = useCallback(async (action: { action: 'probe'; model: string } | { action: 'clear' } | { action: 'set-maximum-context-window'; enabled: boolean } | { action: 'set-model-visibility'; model: string; visible: boolean; account: string } | { action: 'check-quota' } | { action: 'checkin' } | { action: 'set-auto-checkin'; enabled: boolean } | { action: 'set-auto-switch'; enabled: boolean; threshold?: number } | { action: 'auto-switch-now' }): Promise<void> => {
     const key = status?.status === 'signed-in' ? status.probeKey : undefined
     if (key === undefined) return
     // A visibility toggle runs on its own per-row in-flight set so the
@@ -2083,6 +2103,13 @@ export function WorkBuddyPluginCard({ t, variant = CN_CARD_VARIANT }: WorkBuddyP
           ? String((value as Record<string, unknown>)['reason'])
           : t('requestFailed')
         throw new Error(t('autoSwitchError', { message: reason }))
+      }
+      if (action.action === 'set-auto-checkin'
+        && (typeof value !== 'object' || value === null || (value as Record<string, unknown>)['state'] !== 'updated')) {
+        const reason = typeof value === 'object' && value !== null && 'reason' in value
+          ? String((value as Record<string, unknown>)['reason'])
+          : t('requestFailed')
+        throw new Error(reason)
       }
       await refresh(controller.signal)
     } catch (error: unknown) {
@@ -2375,14 +2402,13 @@ export function WorkBuddyPluginCard({ t, variant = CN_CARD_VARIANT }: WorkBuddyP
                             onUse={useAccount}
                             onRename={renameAccount}
                             onRemove={removeAccount}
-                            // Presence of `status.checkin` is the host's
-                            // capability signal; an older host omits it and the
-                            // block renders no check-in control at all.
                             checkin={status.checkin === undefined ? undefined : {
                               section: status.checkin,
                             }}
                             busy={busy}
-                            onCheckin={() => { void control({ action: 'checkin' }) }}
+                            onCheckin={() => control({ action: 'checkin' })}
+                            onToggleAuto={(enabled) => { void control({ action: 'set-auto-checkin', enabled }) }}
+                            {...(status.nickname === undefined ? {} : { currentNickname: status.nickname })}
                             t={t}
                           />
                           {/*

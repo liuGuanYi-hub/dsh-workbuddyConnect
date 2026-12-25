@@ -180,4 +180,31 @@ describe('WorkBuddy check-in control', () => {
     expect(text).toContain(t('checkinFailed'))
     expect(text).toContain('status 401')
   })
+
+  it('renders the automatic check-in switch and sends the guarded action', async () => {
+    status({ checkin: { checkedAt: Date.now(), running: false, rows: [], autoEnabled: false } })
+    const renderer = await mountCard()
+    const toggle = button(renderer, t('checkinAutoEnable'))
+    expect(toggle).toBeUndefined()
+    const checkbox = renderer.root.findAll(node => node.type === 'input' && node.props.type === 'checkbox')[0]
+    expect(checkbox).toBeDefined()
+    await act(async () => { checkbox!.props.onChange({ target: { checked: true } }) })
+    expect(posts).toHaveLength(1)
+    expect(posts[0]).toEqual({ url: expect.stringContaining('/probe'), body: { action: 'set-auto-checkin', enabled: true } })
+    await act(async () => { released.forEach(release => { release() }) })
+  })
+
+  it('releases the checking-in button when the POST settles even without a poll', async () => {
+    status({ checkin: { checkedAt: Date.now(), running: false, rows: [], autoEnabled: false } })
+    const renderer = await mountCard()
+    const start = button(renderer, t('checkinStart'))
+    expect(start).toBeDefined()
+    await act(async () => { start!.props.onClick() })
+    const confirm = button(renderer, t('checkinConfirmAction'))
+    await act(async () => { confirm!.props.onClick() })
+    expect(button(renderer, t('checkinChecking'))).toBeDefined()
+    await act(async () => { released.forEach(release => { release() }) })
+    expect(button(renderer, t('checkinChecking'))).toBeUndefined()
+    expect(button(renderer, t('checkinStart'))).toBeDefined()
+  })
 })

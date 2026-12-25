@@ -1,245 +1,287 @@
 /**
- * Daily check-in across every parked account, and the memory of what it found.
+ * Daily check-in across the effective account (desktop sign-in or active slot)
+ * plus every other parked account, deduplicated by upstream account identity.
  *
- * WorkBuddy's desktop app pays a small daily credit for a 签到 press. Parked
- * accounts are credentials the app is *not* currently signed into, so without
- * this module their daily reward quietly lapses every day — which is precisely
- * the state multi-account parking creates. So the same two upstream calls the
- * desktop app makes (`checkin-status` then `daily-checkin`, see
- * {@link module:dsh-workbuddy-connect/checkin}) are made here, once per parked
- * account.
- *
- * Three rules the rest of the plugin depends on:
- *
- * - **The status read is free; the claim is not.** A sweep always reads first
- *   and only claims accounts the upstream says are `claimable`. An account with
- *   no activity (`unavailable`) or one already taken today (`checked-in`) sends
- *   no claim request at all, so pressing the button twice cannot cost anything
- *   twice.
- * - **`unknown` is never claimed.** A transport failure or an unreadable body
- *   says nothing about whether today's reward is available; claiming on it
- *   would be a blind write, so it is reported and skipped.
- * - **Nothing here touches the desktop app's file.** Sessions live in
- *   {@link WorkBuddyUpstreamClient}, which only ever sends with a copy of the
- *   token, exactly like a chat completion.
- *
- * @module dsh-workbuddy-connect/checkin-service
+ * Rules:
+ * - Read status first; claim only when `active === true` AND `today_checked_in === false`.
+ * - Near-expiry tokens refresh before the call, persisted back to the slot they
+ *   came from; an explicit 401 refreshes once and retries once.
+ * - Sequential requests avoid upstream rate limits, bounded by one total sweep budget.
+ * - Results and per-account confirmed-day markers persist to disk so a restart
+ *   remembers today's state and automatic mode does not loop.
  */
 
-import type { WorkBuddyAccountStore } from './accounts-store.ts'
-import type { WorkBuddyCredential } from './auth.ts'
+import { isUpstreamUnauthorized, type WorkBuddyCredential } from './auth.ts'
+import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
+import { mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import {
   claimCheckin,
   readCheckinStatus,
   type WorkBuddyCheckinClaim,
   type WorkBuddyCheckinStatus,
 } from './checkin.ts'
+import { localDayKey, type WorkBuddyCheckinStore } from './checkin-store.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 
-/** One account's outcome from one sweep. */
-export interface WorkBuddyCheckinRow {
-  /** Slot id this row belongs to. */
+export interface WorkBuddyCheckinTarget {
+  /** Stable id (slot id, or a `desktop-` id for an unparked desktop sign-in). */
   id: string
-  /** Display name at check time, so a renamed slot's history stays readable. */
+  /** Account identity key (`uid:enterpriseId`). */
+  accountKey: string
   label?: string
-  /** What the status read said before the sweep acted. */
+  credential: WorkBuddyCredential
+  slotId?: string
+  desktop?: boolean
+}
+
+export interface WorkBuddyCheckinRow {
+  id: string
+  accountKey: string
+  label?: string
   status: WorkBuddyCheckinStatus['state']
-  /** What the sweep did: claimed, skipped, or failed. */
   outcome: 'claimed' | 'skipped' | 'failed'
-  /** Credits granted, when the claim named a number. */
   credit?: number
-  /** Credit today's reward is worth, when the status named a number. */
   dailyCredit?: number
-  /** Consecutive check-in days after the sweep, when the upstream counted. */
   streakDays?: number
-  /** Why nothing was claimed, or why the claim failed. */
   reason?: string
 }
 
-/** The whole sweep, as the card renders it. */
 export interface WorkBuddyCheckinSweep {
-  /** When the sweep finished, epoch milliseconds. */
   checkedAtMs: number
-  /** One row per parked account, in slot order. */
+  trigger: 'manual' | 'auto'
   rows: readonly WorkBuddyCheckinRow[]
 }
 
-/** How the sweep reaches the upstream; injectable so tests never go online. */
 export interface WorkBuddyCheckinTransports {
   status: (credential: WorkBuddyCredential, region: WorkBuddyRegion, signal: AbortSignal) => Promise<WorkBuddyCheckinStatus>
   claim: (credential: WorkBuddyCredential, region: WorkBuddyRegion, signal: AbortSignal) => Promise<WorkBuddyCheckinClaim>
 }
 
-/** Constructor dependencies. */
 export interface WorkBuddyCheckinServiceOptions {
-  /** The variant's parked accounts. */
-  accounts: WorkBuddyAccountStore
-  /** Region of this variant's endpoint. */
+  /** Minimum targets: current credential plus parked slots, already deduplicated. */
+  resolveTargets: () => Promise<WorkBuddyCheckinTarget[]>
+  /** Refresh a target's token near expiry (and write back to its own slot). */
+  resolveCredential: (target: WorkBuddyCheckinTarget) => Promise<WorkBuddyCredential>
+  /** Force one refresh after a 401. */
+  refreshCredential: (target: WorkBuddyCheckinTarget) => Promise<WorkBuddyCredential>
   region: WorkBuddyRegion
-  /** Transport override; production leaves it unset. */
+  /** Record persistence (optional so unit tests without fs still run). */
+  records?: WorkBuddyCheckinStore
+  /** Cross-process single-flight lock file path; prevents duplicate auto claims. */
+  lockPath?: string
   transports?: WorkBuddyCheckinTransports
-  /**
-   * How many slots to sweep. Parked accounts are few by nature; the cap keeps a
-   * pathological store from turning one button press into an unbounded burst of
-   * requests against a rate-limited upstream.
-   */
   maxAccounts?: number
-  /** Per-request ceiling; passed through to the check-in calls. */
   timeoutMs?: number
+  /** Total sweep budget; defaults to 150 seconds. */
+  sweepBudgetMs?: number
+  now?: () => number
 }
 
-/** Default cap on a sweep; every slot in practice is far below it. */
 export const CHECKIN_MAX_ACCOUNTS = 10
+export const CHECKIN_DEFAULT_SWEEP_BUDGET_MS = 150_000
 
-/**
- * Runs check-in sweeps one at a time.
- *
- * A single in-flight promise is shared: a second press while the first sweep is
- * talking to the upstream joins it rather than starting a competing set of
- * claims, which is also what makes "is a sweep running?" answerable without a
- * separate flag.
- */
+function unauthorizedResult(result: WorkBuddyCheckinStatus | WorkBuddyCheckinClaim): boolean {
+  return isUpstreamUnauthorized({ code: result.code }) || result.code === 401
+}
+
 export class WorkBuddyCheckinService {
   private readonly options: WorkBuddyCheckinServiceOptions
+  private readonly now: () => number
   private inflight: Promise<WorkBuddyCheckinSweep> | undefined
+  private readonly controller = new AbortController()
   private last: WorkBuddyCheckinSweep | undefined
 
   constructor(options: WorkBuddyCheckinServiceOptions) {
     this.options = options
+    this.now = options.now ?? (() => Date.now())
+    this.last = options.records?.last()
   }
 
-  /** Whether a sweep is in flight right now. */
   isRunning(): boolean {
     return this.inflight !== undefined
   }
 
-  /** The most recent sweep this process knows about. */
   lastOutcome(): WorkBuddyCheckinSweep | undefined {
     return this.last
   }
 
-  /**
-   * Read every parked account's state and claim what is claimable.
-   *
-   * Never rejects: an unreadable slot store or one unusable credential yields a
-   * `failed` row for that account, because the value of the sweep is what the
-   * *other* accounts did.
-   */
-  async sweepAll(): Promise<WorkBuddyCheckinSweep> {
+  targets(): Promise<WorkBuddyCheckinTarget[]> {
+    return this.options.resolveTargets()
+  }
+
+  /** Sweep stopping: abort any in-flight requests so they do not write late. */
+  dispose(): void {
+    this.controller.abort(new Error('plugin stopping'))
+  }
+
+  async sweepAll(trigger: 'manual' | 'auto' = 'manual'): Promise<WorkBuddyCheckinSweep> {
     const inflight = this.inflight
     if (inflight !== undefined) return inflight
-    const run = this.run().finally(() => {
-      this.inflight = undefined
-    })
-    this.inflight = run
-    return run
+    const execute = (): Promise<WorkBuddyCheckinSweep> => {
+      const run = this.run(trigger).finally(() => {
+        this.inflight = undefined
+      })
+      this.inflight = run
+      return run
+    }
+    if (this.options.lockPath === undefined) return execute()
+    try {
+      // Short non-blocking-style lock: if another DSH process is already running
+      // an automatic sweep, the inner single-flight or the short timeout returns.
+      await mkdir(dirname(this.options.lockPath), { recursive: true, mode: 0o700 })
+      return await withFileLock(this.options.lockPath, execute, { waitMs: 5_000 })
+    } catch {
+      const sweep: WorkBuddyCheckinSweep = {
+        checkedAtMs: this.now(),
+        trigger,
+        rows: [],
+      }
+      this.last = sweep
+      return sweep
+    }
   }
 
-  private async run(): Promise<WorkBuddyCheckinSweep> {
+  /** Today marker for an account identity key, used by the auto scheduler. */
+  confirmedToday(accountKey: string, nowMs = this.now()): boolean {
+    return this.options.records?.day(nowMs).states[accountKey] !== undefined
+  }
+
+  recordAutoStart(nowMs = this.now()): void {
+    this.options.records?.recordAutoStart(nowMs)
+  }
+
+  private async run(trigger: 'manual' | 'auto'): Promise<WorkBuddyCheckinSweep> {
+    const budgetController = new AbortController()
+    const onDispose = (): void => { budgetController.abort(this.controller.signal.reason) }
+    this.controller.signal.addEventListener('abort', onDispose, { once: true })
+    const timer = setTimeout(
+      () => budgetController.abort(new Error('check-in sweep budget exhausted')),
+      this.options.sweepBudgetMs ?? CHECKIN_DEFAULT_SWEEP_BUDGET_MS,
+    )
+    timer.unref?.()
+    try {
+      let targets: WorkBuddyCheckinTarget[] = []
+      try {
+        targets = await this.options.resolveTargets()
+      } catch (error: unknown) {
+        targets = []
+      }
+      const cap = this.options.maxAccounts ?? CHECKIN_MAX_ACCOUNTS
+      const selected = targets.slice(0, cap)
+      const transports = this.options.transports ?? this.defaultTransports()
+      const rows: WorkBuddyCheckinRow[] = []
+      for (const target of selected) {
+        if (budgetController.signal.aborted) {
+          rows.push({
+            id: target.id, accountKey: target.accountKey,
+            ...target.label === undefined ? {} : { label: target.label },
+            status: 'unknown', outcome: 'failed', reason: '签到超时或已取消（未处理完剩余账号）',
+          })
+          continue
+        }
+        rows.push(await this.sweepOne(target, transports, budgetController.signal))
+      }
+      const sweep: WorkBuddyCheckinSweep = { checkedAtMs: this.now(), trigger, rows }
+      this.last = sweep
+      this.options.records?.recordLast(sweep.checkedAtMs, trigger, rows)
+      return sweep
+    } finally {
+      clearTimeout(timer)
+      this.controller.signal.removeEventListener('abort', onDispose)
+    }
+  }
+
+  private defaultTransports(): WorkBuddyCheckinTransports {
     const timeoutMs = this.options.timeoutMs
-    const transports: WorkBuddyCheckinTransports = this.options.transports ?? {
+    return {
       status: (credential, region, signal) => readCheckinStatus(credential, {
-        region,
-        ...timeoutMs === undefined ? {} : { timeoutMs },
+        region, signal, ...(timeoutMs === undefined ? {} : { timeoutMs }),
       }),
       claim: (credential, region, signal) => claimCheckin(credential, {
-        region,
-        ...timeoutMs === undefined ? {} : { timeoutMs },
+        region, signal, ...(timeoutMs === undefined ? {} : { timeoutMs }),
       }),
     }
-    let slots: Awaited<ReturnType<WorkBuddyAccountStore['list']>>
-    try {
-      slots = await this.options.accounts.list()
-    } catch {
-      slots = []
-    }
-    const cap = this.options.maxAccounts ?? CHECKIN_MAX_ACCOUNTS
-    const rows: WorkBuddyCheckinRow[] = []
-    // Sequential on purpose, for the same reason the quota sweep is: these are
-    // real requests to a rate-limited upstream, and a burst of parallel claims
-    // is the most likely way to earn a 429 — which would then have to be
-    // reported as `failed` for accounts that were perfectly claimable.
-    for (const slot of slots.slice(0, cap)) {
-      rows.push(await this.sweepOne(slot, transports))
-    }
-    const sweep: WorkBuddyCheckinSweep = { checkedAtMs: Date.now(), rows }
-    this.last = sweep
-    return sweep
   }
 
-  /** Read one account and claim it when the status says to. */
-  private async sweepOne(
-    slot: Awaited<ReturnType<WorkBuddyAccountStore['list']>>[number],
-    transports: WorkBuddyCheckinTransports,
-  ): Promise<WorkBuddyCheckinRow> {
-    const controller = new AbortController()
-    const base = {
-      id: slot.id,
-      ...slot.label === undefined ? {} : { label: slot.label },
+  private async withAuth<T>(
+    target: WorkBuddyCheckinTarget,
+    operation: (credential: WorkBuddyCredential) => Promise<T>,
+    unauthorized: (value: T) => boolean,
+  ): Promise<T> {
+    let cred: WorkBuddyCredential
+    try {
+      cred = await this.options.resolveCredential(target)
+    } catch (error) {
+      throw new Error(`凭据刷新失败：${String(error instanceof Error ? error.message : error).slice(0, 140)}`)
     }
-    // First what the upstream says about today, then — only for `claimable` —
-    // the claim that spends the write.
-    const status = await transports.status(slot.credential, this.options.region, controller.signal)
+    const first = await operation(cred)
+    if (!unauthorized(first)) return first
+    let refreshed: WorkBuddyCredential
+    try {
+      refreshed = await this.options.refreshCredential(target)
+    } catch (error) {
+      throw new Error(`令牌失效且刷新失败：${String(error instanceof Error ? error.message : error).slice(0, 140)}`)
+    }
+    return await operation(refreshed)
+  }
+
+  private async sweepOne(
+    target: WorkBuddyCheckinTarget,
+    transports: WorkBuddyCheckinTransports,
+    signal: AbortSignal,
+  ): Promise<WorkBuddyCheckinRow> {
+    const base = {
+      id: target.id,
+      accountKey: target.accountKey,
+      ...target.label === undefined ? {} : { label: target.label },
+    }
+    let status: WorkBuddyCheckinStatus
+    try {
+      status = await this.withAuth(target, credential => transports.status(credential, this.options.region, signal), unauthorizedResult)
+    } catch (error) {
+      return { ...base, status: 'unknown', outcome: 'failed', reason: String(error instanceof Error ? error.message : error).slice(0, 180) }
+    }
     const statusDetail: Partial<WorkBuddyCheckinRow> = {
       ...status.dailyCredit === undefined ? {} : { dailyCredit: status.dailyCredit },
       ...status.streakDays === undefined ? {} : { streakDays: status.streakDays },
     }
     if (status.state === 'unavailable') {
-      return {
-        ...base,
-        ...statusDetail,
-        status: status.state,
-        outcome: 'skipped',
-        // The CN endpoint answers an all-false shell for personal accounts
-        // rather than an error, so this is counted as "nothing to do" and not
-        // as a failure the user should chase.
-        reason: 'no check-in activity for this account',
-      }
+      return { ...base, ...statusDetail, status: 'unavailable', outcome: 'skipped', reason: status.reason ?? 'no check-in activity for this account' }
     }
     if (status.state === 'checked-in') {
-      return {
-        ...base,
-        ...statusDetail,
-        status: status.state,
-        outcome: 'skipped',
-        reason: 'already checked in today',
-      }
+      this.options.records?.recordOutcome(this.now(), target.accountKey, 'checked-in')
+      return { ...base, ...statusDetail, status: 'checked-in', outcome: 'skipped', reason: status.reason ?? 'already checked in today' }
     }
     if (status.state === 'unknown') {
-      return {
-        ...base,
-        ...statusDetail,
-        status: status.state,
-        outcome: 'failed',
-        ...status.reason === undefined ? {} : { reason: status.reason },
-      }
+      return { ...base, ...statusDetail, status: 'unknown', outcome: 'failed', ...status.reason === undefined ? {} : { reason: status.reason } }
     }
-    const claim = await transports.claim(slot.credential, this.options.region, controller.signal)
+    let claim: WorkBuddyCheckinClaim
+    try {
+      claim = await this.withAuth(target, credential => transports.claim(credential, this.options.region, signal), unauthorizedResult)
+    } catch (error) {
+      return { ...base, ...statusDetail, status: 'claimable', outcome: 'failed', reason: String(error instanceof Error ? error.message : error).slice(0, 180) }
+    }
     if (claim.state === 'claimed') {
+      this.options.records?.recordOutcome(this.now(), target.accountKey, 'claimed')
       return {
         ...base,
         ...statusDetail,
-        ...claim.credit === undefined ? {} : { credit: claim.credit },
+        ...(claim.credit !== undefined ? { credit: claim.credit } : claim.dailyCredit !== undefined ? { credit: claim.dailyCredit } : {}),
         ...claim.streakDays === undefined ? {} : { streakDays: claim.streakDays },
-        status: status.state,
+        status: 'checked-in',
         outcome: 'claimed',
       }
     }
     if (claim.state === 'already') {
-      return {
-        ...base,
-        ...statusDetail,
-        status: 'checked-in',
-        outcome: 'skipped',
-        reason: claim.reason ?? 'already checked in today',
-      }
+      this.options.records?.recordOutcome(this.now(), target.accountKey, 'checked-in')
+      return { ...base, ...statusDetail, status: 'checked-in', outcome: 'skipped', reason: claim.reason ?? 'already checked in today' }
     }
-    return {
-      ...base,
-      ...statusDetail,
-      status: status.state,
-      outcome: 'failed',
-      ...claim.reason === undefined ? {} : { reason: claim.reason },
+    if (claim.state === 'unavailable') {
+      return { ...base, ...statusDetail, status: 'unavailable', outcome: 'skipped', reason: claim.reason ?? 'not eligible' }
     }
+    return { ...base, ...statusDetail, status: 'claimable', outcome: 'failed', ...claim.reason === undefined ? {} : { reason: claim.reason } }
   }
 }
+
+export { localDayKey }

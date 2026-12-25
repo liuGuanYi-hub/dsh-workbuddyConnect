@@ -28,6 +28,9 @@ import { WorkBuddyQuotaStore, workbuddyQuotaPath } from './quota-state.ts'
 import { WorkBuddyQuotaCheckService } from './quota-check-service.ts'
 import { WorkBuddyQuotaCheckStore, workbuddyQuotaCheckPath } from './quota-check-store.ts'
 import { WorkBuddyCheckinService } from './checkin-service.ts'
+import type { WorkBuddyCheckinTarget } from './checkin-service.ts'
+import { WorkBuddyCheckinStore, workbuddyCheckinPath } from './checkin-store.ts'
+import { slotIdForUid } from './accounts-store.ts'
 import { AUTO_SWITCH_DEFAULT_COOLDOWN_MS, AUTO_SWITCH_DEFAULT_THRESHOLD } from './auto-switch.ts'
 import { WorkBuddyAutoSwitchService } from './auto-switch-service.ts'
 import { QUOTA_CHECK_MODEL } from './quota-check.ts'
@@ -294,6 +297,8 @@ export interface Config {
    * next restart. Defaults to {@link AUTO_SWITCH_DEFAULT_THRESHOLD}.
    */
   autoSwitchThreshold?: number
+  /** Whether to run daily check-in automatically (off by default). */
+  autoCheckin?: boolean
 }
 
 /** Explicit CN desktop auth-file path (shared by the plugin schema and its section). */
@@ -319,6 +324,9 @@ const AUTO_SWITCH_FIELD = z.boolean().default(false).volatile()
 /** The remaining-credit floor for {@link AUTO_SWITCH_FIELD}, in upstream credit units. */
 const AUTO_SWITCH_THRESHOLD_FIELD = z.number().default(AUTO_SWITCH_DEFAULT_THRESHOLD).volatile()
   .description('Switch away when the served account\'s remaining credit is at or below this value')
+/** Daily automatic check-in, off by default because it performs a write without a click. */
+const AUTO_CHECKIN_FIELD = z.boolean().default(false).volatile()
+  .description('Run daily check-in automatically once per day for the signed-in and parked accounts (off by default)')
 
 /**
  * Read a boolean preference off a resolved Config. Fields marked `.volatile()`
@@ -350,6 +358,8 @@ function plainConfigOf(config: Config): Config {
   if (autoSwitch !== undefined) next.autoSwitchAccount = autoSwitch
   const threshold = plainConfigNumber(config.autoSwitchThreshold)
   if (threshold !== undefined) next.autoSwitchThreshold = threshold
+  const autoCheckin = plainConfigBoolean(config.autoCheckin)
+  if (autoCheckin !== undefined) next.autoCheckin = autoCheckin
   return next
 }
 
@@ -363,6 +373,7 @@ export const Config: z<Config> = z.object({
   useMaximumContextWindow: MAXIMUM_CONTEXT_WINDOW_FIELD,
   autoSwitchAccount: AUTO_SWITCH_FIELD,
   autoSwitchThreshold: AUTO_SWITCH_THRESHOLD_FIELD,
+  autoCheckin: AUTO_CHECKIN_FIELD,
 }) as unknown as z<Config>
 
 /**
@@ -385,6 +396,7 @@ const CN_SECTION: z<Config> = z.object({
 const AI_SECTION: z<Config> = z.object({
   authFileAI: AUTH_FILE_AI_FIELD,
   useMaximumContextWindow: MAXIMUM_CONTEXT_WINDOW_FIELD,
+  autoCheckin: AUTO_CHECKIN_FIELD,
 }) as unknown as z<Config>
 
 /** One variant's live runtime, assembled by {@link createVariantRuntime}. */
@@ -428,7 +440,7 @@ interface VariantRuntime {
    */
   quotaCheckService: WorkBuddyQuotaCheckService
   /**
-   * The daily check-in sweep over every parked account.
+   * The daily check-in sweep over the effective account and parked accounts.
    *
    * Per variant because the two endpoints answer different status documents
    * (CN `checkin-status` vs international `checkin-activity-status`) and run
@@ -436,7 +448,9 @@ interface VariantRuntime {
    * account's day. Undefined on a host without a slot store, which is the
    * capability signal the card keys its controls on.
    */
-  checkinService: WorkBuddyCheckinService | undefined
+  checkinService: WorkBuddyCheckinService
+  /** Persistent record store backing today's check-in markers and last sweep. */
+  checkinStore: WorkBuddyCheckinStore
   /**
    * Automatic switching between this variant's parked accounts.
    *
@@ -617,18 +631,72 @@ function createVariantRuntime(
     // another's, and an in-flight sweep cannot store under a new account.
     account: () => identityOf(variant.id),
   })
-  // Daily check-in over the same parked slots. Undefined on a host without a
-  // slot store: with no parked account there is nothing a sweep could pay for,
-  // and the status document omits the section so the card renders no control.
+  // Daily check-in covers the effective account (even with no parked slots)
+  // plus every other parked slot, deduplicated by account identity.
   const accountStore = store.accountStore()
-  const checkinService = accountStore === undefined
-    ? undefined
-    : new WorkBuddyCheckinService({
-        accounts: accountStore,
-        // Each variant's reward activity lives on its own endpoint, so the
-        // service is bound to the region its credentials belong to.
-        region: variant.id === CN_VARIANT.id ? 'cn' : 'global',
+  const checkinStore = new WorkBuddyCheckinStore({
+    path: workbuddyCheckinPath(variant.checkinFilename),
+  })
+  const resolveCheckinTargets = async (): Promise<WorkBuddyCheckinTarget[]> => {
+    const targets: WorkBuddyCheckinTarget[] = []
+    const seenAccounts = new Set<string>()
+    const seenSlotIds = new Set<string>()
+    const pushSlot = (slot: { id: string, label?: string, credential: WorkBuddyCredential }): void => {
+      if (seenSlotIds.has(slot.id)) return
+      const accountKey = credentialIdentity(slot.credential)
+      if (accountKey !== ':' && seenAccounts.has(accountKey)) return
+      seenSlotIds.add(slot.id)
+      if (accountKey !== ':') seenAccounts.add(accountKey)
+      targets.push({
+        id: slot.id,
+        accountKey,
+        ...(slot.label !== undefined ? { label: slot.label } : {}),
+        credential: slot.credential,
+        slotId: slot.id,
       })
+    }
+    if (accountStore !== undefined) {
+      const activeSlotId = await accountStore.activeId().catch(() => undefined)
+      const slots = await accountStore.list().catch(() => [])
+      const active = slots.find(slot => slot.id === activeSlotId)
+      if (active !== undefined) pushSlot(active)
+      for (const slot of slots) {
+        if (slot.id !== activeSlotId) pushSlot(slot)
+      }
+    }
+    // Desktop sign-in (never the active slot's copy), so slot mode and single-
+    // account mode both reach the app account that isn't parked, deduplicated.
+    try {
+      const desktopOrCurrent = (await store.desktopCredential()) ?? (await store.current())
+      if (desktopOrCurrent === undefined) return targets
+      const accountKey = credentialIdentity(desktopOrCurrent)
+      if (accountKey === ':' || !seenAccounts.has(accountKey)) {
+        if (accountKey !== ':') seenAccounts.add(accountKey)
+        targets.push({
+          id: `desktop-${slotIdForUid(desktopOrCurrent.uid || accountKey)}`,
+          accountKey,
+          ...(desktopOrCurrent.nickname !== undefined ? { label: desktopOrCurrent.nickname } : {}),
+          credential: desktopOrCurrent,
+          desktop: true,
+        })
+      }
+    } catch {
+      // No desktop sign-in: the parked targets above still check in.
+    }
+    return targets
+  }
+  const checkinService = new WorkBuddyCheckinService({
+    resolveTargets: resolveCheckinTargets,
+    resolveCredential: target => {
+      return store.resolveStored(target.credential)
+    },
+    refreshCredential: target => {
+      return store.refreshStoredForce(target.credential)
+    },
+    region: variant.id === CN_VARIANT.id ? 'cn' : 'global',
+    records: checkinStore,
+    lockPath: workbuddyCheckinPath(`${variant.checkinFilename ?? '.workbuddy-checkin.json'}.sweep-lock`),
+  })
   // Automatic switching over the same slots. Built on the *billing* reader,
   // not on the probe sender above: `fetchCredits` answers "how much is left"
   // for any credential for free, which is what makes a scheduled sweep
@@ -643,6 +711,8 @@ function createVariantRuntime(
     : new WorkBuddyAutoSwitchService({
         accounts: accountStore,
         readCredits: credential => client.fetchCredits(credential),
+        resolveCredential: credential => store.resolveStored(credential),
+        refreshCredential: credential => store.refreshStoredForce(credential),
         quota: quotaStore,
         region: variant.id === CN_VARIANT.id ? 'cn' : 'global',
         // Read per sweep, so a settings change applies without a restart.
@@ -670,6 +740,7 @@ function createVariantRuntime(
     quotaStore,
     quotaCheckService,
     checkinService,
+    checkinStore,
     autoSwitchService,
     account: () => accountOf(variant.id),
     fallback,
@@ -772,16 +843,17 @@ function quotaCheckSection(runtime: VariantRuntime): WorkBuddyWebQuotaCheckSecti
  * must be able to tell them apart before it offers a control that spends a
  * request per parked account.
  */
-function checkinSection(runtime: VariantRuntime): WorkBuddyWebCheckinSection | undefined {
+function checkinSection(runtime: VariantRuntime, config: Config, settingsAvailable: boolean): WorkBuddyWebCheckinSection {
   const service = runtime.checkinService
-  if (service === undefined) return undefined
   const last = service.lastOutcome()
-  if (last === undefined && !service.isRunning()) return undefined
+  const isRunning = service.isRunning()
   return {
     checkedAt: last?.checkedAtMs ?? 0,
-    running: service.isRunning(),
+    ...(last?.trigger !== undefined ? { trigger: last.trigger } : {}),
+    running: isRunning,
     rows: (last?.rows ?? []).map(row => ({
       id: row.id,
+      accountKey: row.accountKey,
       ...row.label === undefined ? {} : { label: row.label },
       status: row.status,
       outcome: row.outcome,
@@ -790,6 +862,9 @@ function checkinSection(runtime: VariantRuntime): WorkBuddyWebCheckinSection | u
       ...row.streakDays === undefined ? {} : { streakDays: row.streakDays },
       ...row.reason === undefined ? {} : { reason: row.reason },
     })),
+    ...(settingsAvailable
+      ? { autoEnabled: plainConfigBoolean(config.autoCheckin) === true }
+      : {}),
   }
 }
 
@@ -1049,6 +1124,9 @@ export function apply(ctx: Context, config: Config): void {
   let setAutoSwitchPreference: (enabled: boolean, threshold?: number) => Promise<void> = async () => {
     throw new Error('settings are unavailable')
   }
+  let setAutoCheckinPreference: (enabled: boolean) => Promise<void> = async () => {
+    throw new Error('settings are unavailable')
+  }
   /**
    * Whether this host's settings service carries the 0.1.2-era section API.
    * Decided once, inside the `settings` inject: DSH 0.1.7 removed
@@ -1185,7 +1263,7 @@ export function apply(ctx: Context, config: Config): void {
         // signal. It is present only where a sweep could actually run, so a
         // card on a slotless host renders no button rather than one that can
         // only answer "not supported".
-        ...runtime.checkinService === undefined ? {} : { checkin: () => checkinSection(runtime) },
+        checkin: () => checkinSection(runtime, current(), legacySettingsAvailable || settingsAvailable),
         // Automatic switching: same capability-signal rule, but the section is
         // present even before a sweep because it carries the enable toggle and
         // the threshold. A slotless host omits the getter entirely.
@@ -1292,17 +1370,21 @@ export function apply(ctx: Context, config: Config): void {
         // Guarded like the quota sweep: every parked account gets one status
         // read and the claimable ones one claim, so this is not a read-only
         // action and stays behind the control route's key and loopback guard.
-        ...runtime.checkinService === undefined ? {} : {
-          checkin: async () => {
-            if (stopped) return { state: 'failed', reason: 'plugin is stopping' }
-            const sweep = await runtime.checkinService!.sweepAll()
-            const claimed = sweep.rows.filter(row => row.outcome === 'claimed').length
-            const failed = sweep.rows.filter(row => row.outcome === 'failed').length
-            // A sweep that reached the upstream but claimed nothing is still a
-            // completed sweep: the card renders the rows, and `state` only
-            // distinguishes "ran" from "could not run".
-            return { state: 'checked', reason: `${claimed} claimed, ${failed} failed of ${sweep.rows.length}` }
-          },
+        checkin: async () => {
+          if (stopped) return { state: 'failed', reason: 'plugin is stopping' }
+          const sweep = await runtime.checkinService.sweepAll('manual')
+          const claimed = sweep.rows.filter(row => row.outcome === 'claimed').length
+          const failed = sweep.rows.filter(row => row.outcome === 'failed').length
+          return { state: 'checked', reason: `${claimed} claimed, ${failed} failed of ${sweep.rows.length}` }
+        },
+        setAutoCheckin: async (enabled: boolean) => {
+          if (stopped) return { state: 'failed', reason: 'plugin is stopping' }
+          try {
+            await setAutoCheckinPreference(enabled)
+          } catch (error: unknown) {
+            return { state: 'failed', reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }
+          }
+          return { state: 'updated' }
         },
         // Automatic switching: the preference write and a manual sweep. Both are
         // guarded by this route's key for the same reason the accounts route is
@@ -1429,6 +1511,7 @@ export function apply(ctx: Context, config: Config): void {
           // the CN card wrote, rather than a second copy that could drift.
           ...cn.autoSwitchAccount === undefined ? {} : { autoSwitchAccount: cn.autoSwitchAccount },
           ...cn.autoSwitchThreshold === undefined ? {} : { autoSwitchThreshold: cn.autoSwitchThreshold },
+          ...ai.autoCheckin === undefined ? {} : { autoCheckin: ai.autoCheckin },
         }
       }
       const applyMaximumContextWindow = (next: Config): void => {
@@ -1469,6 +1552,9 @@ export function apply(ctx: Context, config: Config): void {
           ...threshold === undefined ? {} : { autoSwitchThreshold: threshold },
         })
       }
+      setAutoCheckinPreference = async enabled => {
+        await legacy.update(WORKBUDDY_AI_SETTINGS_NS, { autoCheckin: enabled })
+      }
       return
     }
     const modern = modernSettingsOf(settingsCtx.settings)
@@ -1488,6 +1574,7 @@ export function apply(ctx: Context, config: Config): void {
         useMaximumContextWindow: plainConfigBoolean(config.useMaximumContextWindow) ?? true,
         autoSwitchAccount: plainConfigBoolean(config.autoSwitchAccount) ?? false,
         autoSwitchThreshold: plainConfigNumber(config.autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
+        autoCheckin: plainConfigBoolean(config.autoCheckin) ?? false,
       }
       /** Whether {@link liveConfig} came from a settings descriptor. */
       let liveConfigBound = false
@@ -1559,6 +1646,17 @@ export function apply(ctx: Context, config: Config): void {
         }
         current = () => liveConfig
       }
+      setAutoCheckinPreference = async enabled => {
+        const ns = settingsEntryId()
+        if (ns === undefined) throw new Error('no configurable settings entry for this plugin')
+        await modern.update(ns, { autoCheckin: enabled })
+        const value = modern.describe().find(entry => entry.ns === ns)?.value as Record<string, unknown> | undefined
+        if (plainConfigBoolean(value?.['autoCheckin']) !== enabled) {
+          throw new Error('the settings document did not accept the automatic check-in preference')
+        }
+        liveConfig = { ...liveConfig, autoCheckin: enabled }
+        current = () => liveConfig
+      }
       let retry: ReturnType<typeof setTimeout> | undefined
       let retryIndex = 0
       let bindingStopped = false
@@ -1587,6 +1685,7 @@ export function apply(ctx: Context, config: Config): void {
               useMaximumContextWindow: plainConfigBoolean(value['useMaximumContextWindow']) ?? plainConfigBoolean(liveConfig.useMaximumContextWindow) ?? true,
               autoSwitchAccount: plainConfigBoolean(value['autoSwitchAccount']) ?? plainConfigBoolean(liveConfig.autoSwitchAccount) ?? false,
               autoSwitchThreshold: plainConfigNumber(value['autoSwitchThreshold']) ?? plainConfigNumber(liveConfig.autoSwitchThreshold) ?? AUTO_SWITCH_DEFAULT_THRESHOLD,
+              autoCheckin: plainConfigBoolean(value['autoCheckin']) ?? plainConfigBoolean(liveConfig.autoCheckin) ?? false,
             }
             liveConfigBound = true
             current = () => liveConfig
@@ -1623,6 +1722,7 @@ export function apply(ctx: Context, config: Config): void {
     stopped = true
     for (const timer of timers) clearInterval(timer)
     timers.length = 0
+    for (const runtime of runtimes) runtime.checkinService.dispose()
     void clearHostHeartbeat()
   })
 
@@ -1812,6 +1912,44 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
+  /**
+   * Daily automatic check-in. Off by default; runs once per local calendar day
+   * after a 10-minute startup grace window, and skips accounts already confirmed
+   * on disk today (so restarting DSH never claims twice). At most three sweeps
+   * per day per variant, spaced by 30 minutes, so transient network failures
+   * can recover without hammering the upstream.
+   */
+  const AUTO_CHECKIN_GRACE_MS = 10 * 60 * 1000
+  const startedAtMs = Date.now()
+  let autoCheckinBusy = false
+  const autoCheckinAll = async (): Promise<void> => {
+    if (stopped || autoCheckinBusy || Date.now() - startedAtMs < AUTO_CHECKIN_GRACE_MS) return
+    if (plainConfigBoolean(current().autoCheckin) !== true) return
+    autoCheckinBusy = true
+    try {
+      for (const runtime of runtimes) {
+        if (stopped || plainConfigBoolean(current().autoCheckin) !== true) break
+        const nowMs = Date.now()
+        const day = runtime.checkinStore.day(nowMs)
+        if (day.autoRuns >= 3 || (day.lastAutoAtMs > 0 && nowMs - day.lastAutoAtMs < 30 * 60 * 1000)) continue
+        const targets = await runtime.checkinService.targets().catch(() => [])
+        if (targets.length === 0) continue
+        const pending = targets.filter(target => !runtime.checkinService.confirmedToday(target.accountKey, nowMs))
+        if (pending.length === 0) continue
+        runtime.checkinService.recordAutoStart(nowMs)
+        try {
+          const sweep = await runtime.checkinService.sweepAll('auto')
+          const claimed = sweep.rows.filter(row => row.outcome === 'claimed').length
+          ctx.logger.info(`dsh-workbuddy-connect: ${runtime.variant.displayName} automatic check-in finished (${claimed} claimed of ${sweep.rows.length})`)
+        } catch (error: unknown) {
+          ctx.logger.warn(`dsh-workbuddy-connect: ${runtime.variant.displayName} automatic check-in failed`, error)
+        }
+      }
+    } finally {
+      autoCheckinBusy = false
+    }
+  }
+
   void Promise.all(runtimes.map(async runtime => startVariant(ctx, runtime))).then(() => {
     if (stopped) return
     // The host bundle is live: write a heartbeat so the status CLI can report
@@ -1841,5 +1979,8 @@ export function apply(ctx: Context, config: Config): void {
     const autoSwitchTimer = setInterval(() => { void autoSwitchAll() }, autoSwitchPollMs())
     autoSwitchTimer.unref?.()
     timers.push(autoSwitchTimer)
+    const autoCheckinTimer = setInterval(() => { void autoCheckinAll() }, 10 * 60 * 1000)
+    autoCheckinTimer.unref?.()
+    timers.push(autoCheckinTimer)
   })
 }

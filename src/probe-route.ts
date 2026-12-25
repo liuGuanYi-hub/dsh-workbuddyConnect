@@ -81,6 +81,8 @@ export interface WorkBuddyProbeRouteOptions {
    * for — is exactly what must not be caller-controlled.
    */
   checkin?: () => Promise<{ state: string; reason?: string }>
+  /** Persist the daily automatic check-in switch (off by default). */
+  setAutoCheckin?: (enabled: boolean) => Promise<{ state: string; reason?: string }>
   /**
    * Persist the automatic-switch preference (and optionally the threshold).
    *
@@ -179,6 +181,10 @@ function parseAction(text: string): WorkBuddyProbeAction | undefined {
   // No payload at all: which accounts to claim for follows from the parked
   // slots, and a caller-supplied subset is exactly what must not be honoured.
   if (action === 'checkin') return { action: 'checkin' }
+  if (action === 'set-auto-checkin') {
+    if (typeof wrapped['enabled'] !== 'boolean') return undefined
+    return { action: 'set-auto-checkin', enabled: wrapped['enabled'] }
+  }
   if (action === 'auto-switch-now') return { action: 'auto-switch-now' }
   if (action === 'set-auto-switch') {
     const enabled = wrapped['enabled']
@@ -283,6 +289,14 @@ export function workBuddyProbeHandler(
         }
         // Same shape as the quota sweep: the response is the completion signal.
         json(res, 200, await deps.checkin())
+        return
+      }
+      if (action.action === 'set-auto-checkin') {
+        if (deps.setAutoCheckin === undefined) {
+          json(res, 404, { error: 'auto-checkin-not-supported' })
+          return
+        }
+        json(res, 200, await deps.setAutoCheckin(action.enabled === true))
         return
       }
       if (action.action === 'set-auto-switch') {

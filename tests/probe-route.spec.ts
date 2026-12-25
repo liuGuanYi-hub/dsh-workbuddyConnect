@@ -283,6 +283,27 @@ describe('probe control route: checkin', () => {
     await post(origin, { action: 'checkin', accounts: ['acct-1'] }, { 'X-WorkBuddy-Probe-Key': key })
     expect(received).toEqual([])
   })
+
+  it('persists the daily automatic check-in switch and validates its boolean', async () => {
+    const seen: boolean[] = []
+    const { origin, key } = await mount({
+      setAutoCheckin: async enabled => {
+        seen.push(enabled)
+        return { state: 'updated' }
+      },
+    })
+    expect(await post(origin, { action: 'set-auto-checkin', enabled: true }, { 'X-WorkBuddy-Probe-Key': key }))
+      .toMatchObject({ status: 200, body: { state: 'updated' } })
+    for (const enabled of ['true', 1, null]) {
+      expect((await post(origin, { action: 'set-auto-checkin', enabled }, { 'X-WorkBuddy-Probe-Key': key })).status).toBe(400)
+    }
+    expect(seen).toEqual([true])
+  })
+
+  it('refuses the automatic check-in switch without the key', async () => {
+    const { origin } = await mount({ setAutoCheckin: async () => ({ state: 'updated' }) })
+    expect((await post(origin, { action: 'set-auto-checkin', enabled: true })).status).toBe(403)
+  })
 })
 
 /**

@@ -14,7 +14,7 @@ import { basename, dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { WorkBuddyAccountStore, sameAccountIdentity } from './accounts-store.ts'
-import { regionOf } from './upstream.ts'
+import { regionOf, WorkBuddyUpstreamError } from './upstream.ts'
 import { isWsl } from './wsl.ts'
 import {
   WorkBuddyAtRestKeyProvider,
@@ -332,6 +332,8 @@ export class WorkBuddyCredentialStore {
   private readonly keyProvider: NonNullable<WorkBuddyStoreOptions['keyProvider']>
   private desktopPathOverride: string | undefined
   private inflight: Promise<WorkBuddyCredential> | undefined
+  /** Single-flight refreshes keyed by token, so concurrent sweeps refresh once. */
+  private readonly storedInflight = new Map<string, Promise<WorkBuddyCredential>>()
   /** Slot store consulted first when configured; undefined keeps legacy behavior. */
   private readonly accounts: WorkBuddyAccountStore | undefined
 
@@ -461,6 +463,78 @@ export class WorkBuddyCredentialStore {
   }
 
   /**
+   * Refresh a specific stored credential (a parked slot or the desktop sign-in)
+   * when it is near expiry, persisting the result back to *that* account's own
+   * storage rather than whichever slot happens to be active. Concurrent calls
+   * carrying the same token share one upstream refresh.
+   */
+  async resolveStored(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    if (!this.needsRefresh(credential)) return credential
+    return this.refreshStoredSingleFlight(credential)
+  }
+
+  /**
+   * Run a read or claim with a fresh credential, retrying at most once after an
+   * upstream 401 with a forced token refresh. A 401 proves the request was not
+   * accepted, so retrying a claim on 401 cannot double-grant a reward.
+   */
+  async withStoredCredential<T>(
+    credential: WorkBuddyCredential,
+    operation: (resolved: WorkBuddyCredential) => Promise<T>,
+    isUnauthorized: (error: unknown) => boolean = isUpstreamUnauthorized,
+  ): Promise<T> {
+    const initial = await this.resolveStored(credential)
+    try {
+      return await operation(initial)
+    } catch (error: unknown) {
+      if (!isUnauthorized(error)) throw error
+      const refreshed = await this.refreshStoredSingleFlight(initial)
+      return await operation(refreshed)
+    }
+  }
+
+  /** Force a single-flight token refresh for a specific stored credential. */
+  async refreshStoredForce(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    return this.refreshStoredSingleFlight(credential)
+  }
+
+  private refreshStoredSingleFlight(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const key = `${credential.uid}:${credential.enterpriseId ?? ''}:${credential.accessToken}`
+    const existing = this.storedInflight.get(key)
+    if (existing !== undefined) return existing
+    const run = this.refreshNow(credential, async refreshed => {
+      await this.saveRefreshedFor(credential, refreshed)
+    }).finally(() => {
+      this.storedInflight.delete(key)
+    })
+    this.storedInflight.set(key, run)
+    return run
+  }
+
+  /**
+   * Write a refreshed token back to the slot it came from. Matching by account
+   * identity (not the active pointer) keeps a refresh for a non-active parked
+   * account from overwriting the account currently selected by the user.
+   */
+  private async saveRefreshedFor(
+    original: WorkBuddyCredential,
+    refreshed: WorkBuddyCredential,
+  ): Promise<void> {
+    if (this.accounts !== undefined) {
+      const slots = await this.accounts.list()
+      const match = slots.find(slot => sameAccountIdentity(slot.credential, original))
+      if (match !== undefined) {
+        await this.accounts.updateCredential(match.id, refreshed)
+        return
+      }
+    }
+    const own = await this.readOwn()
+    if (own === undefined || sameAccountIdentity(own, original)) {
+      await this.saveOwn(refreshed)
+    }
+  }
+
+  /**
    * The credential the desktop app itself is signed into right now, ignoring
    * the account slots.
    *
@@ -584,7 +658,10 @@ export class WorkBuddyCredentialStore {
     return Date.now() + this.refreshMarginMs >= credential.expiresAtMs
   }
 
-  private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+  private async refreshNow(
+    credential: WorkBuddyCredential,
+    persist?: (refreshed: WorkBuddyCredential) => Promise<void>,
+  ): Promise<WorkBuddyCredential> {
     if (credential.refreshToken === '') {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       throw new Error('workbuddy: access token expired and no refresh token is stored; sign in again in the WorkBuddy desktop app')
@@ -601,7 +678,7 @@ export class WorkBuddyCredentialStore {
         ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
         source: 'dsh',
       }
-      await this.saveOwn(refreshed)
+      await (persist === undefined ? this.saveOwn(refreshed) : persist(refreshed))
       return refreshed
     } catch (error: unknown) {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
@@ -744,4 +821,11 @@ export class WorkBuddyCredentialStore {
   async desktopFilePresent(): Promise<boolean> {
     return await this.resolvedDesktopAuthPath() !== undefined
   }
+}
+
+/** Whether a failure from an upstream billing or check-in call is HTTP 401. */
+export function isUpstreamUnauthorized(error: unknown): boolean {
+  if (error instanceof WorkBuddyUpstreamError) return error.status === 401 || error.code === 401
+  const record = error as { status?: unknown, code?: unknown } | null | undefined
+  return record?.status === 401 || record?.code === 401
 }

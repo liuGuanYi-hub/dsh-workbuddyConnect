@@ -712,10 +712,23 @@ async function readEnvelope(response: Response): Promise<Envelope> {
   return envelope
 }
 
+/** Upstream rejection with its HTTP status preserved for retry decisions. */
+export class WorkBuddyUpstreamError extends Error {
+  readonly status: number
+  readonly code: number
+
+  constructor(status: number, kind: UpstreamErrorKind, message: string, code: number) {
+    super(`workbuddy upstream ${kind} (http ${status}): ${message.slice(0, 160)}`)
+    this.name = 'WorkBuddyUpstreamError'
+    this.status = status
+    this.code = code
+  }
+}
+
 /** Fail an envelope whose business code is non-zero, classified like HTTP errors. */
 function envelopeError(status: number, envelope: Envelope): Error {
   const kind = classifyUpstreamError(status, envelope.msg)
-  return new Error(`workbuddy upstream ${kind} (http ${status}): ${envelope.msg.slice(0, 160)}`)
+  return new WorkBuddyUpstreamError(status, kind, envelope.msg, envelope.code)
 }
 
 /** Provenance of one successful catalog fetch, surfaced by the status card. */

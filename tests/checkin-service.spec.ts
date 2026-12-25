@@ -1,17 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { WorkBuddyCheckinService, CHECKIN_MAX_ACCOUNTS } from '../src/checkin-service.ts'
+import type { WorkBuddyCheckinServiceOptions, WorkBuddyCheckinTarget } from '../src/checkin-service.ts'
 import type { WorkBuddyCheckinTransports } from '../src/checkin-service.ts'
-import type { WorkBuddyAccountSlot, WorkBuddyAccountStore } from '../src/accounts-store.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
 import type { WorkBuddyCheckinClaim, WorkBuddyCheckinStatus } from '../src/checkin.ts'
-
-/**
- * The daily check-in sweep.
- *
- * The behaviours worth pinning are the ones that decide whether a press costs
- * money it should not: the status read always comes first, only `claimable`
- * accounts are claimed, and a sweep never claims on an answer it could not read.
- */
+import { WorkBuddyCheckinStore } from '../src/checkin-store.ts'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 function credential(uid: string): WorkBuddyCredential {
   return {
@@ -24,21 +20,16 @@ function credential(uid: string): WorkBuddyCredential {
   }
 }
 
-function slot(id: string, uid: string, label?: string): WorkBuddyAccountSlot {
+function target(id: string, uid: string, label?: string): WorkBuddyCheckinTarget {
   return {
     id,
+    accountKey: `${uid}:`,
     ...label === undefined ? {} : { label },
-    addedAtMs: 0,
-    updatedAtMs: 0,
     credential: credential(uid),
+    slotId: id,
   }
 }
 
-function accountsOf(slots: readonly WorkBuddyAccountSlot[]): WorkBuddyAccountStore {
-  return { list: async () => [...slots] } as unknown as WorkBuddyAccountStore
-}
-
-/** Transports that answer per account from a table, and record the order. */
 function transports(
   statuses: Record<string, WorkBuddyCheckinStatus>,
   claims: Record<string, WorkBuddyCheckinClaim> = {},
@@ -56,27 +47,39 @@ function transports(
   }
 }
 
+function makeService(
+  targets: WorkBuddyCheckinTarget[],
+  tr: WorkBuddyCheckinTransports,
+  extra: Partial<WorkBuddyCheckinServiceOptions> = {},
+): WorkBuddyCheckinService {
+  return new WorkBuddyCheckinService({
+    resolveTargets: async () => targets,
+    resolveCredential: async target => target.credential,
+    refreshCredential: async target => target.credential,
+    region: 'cn',
+    transports: tr,
+    ...extra,
+  })
+}
+
 describe('WorkBuddyCheckinService', () => {
-  it('reads every parked account and claims only the claimable ones', async () => {
+  it('reads every target and claims only the claimable ones', async () => {
     const calls: string[] = []
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1', '一号'), slot('acct-2', 'uid-2'), slot('acct-3', 'uid-3')]),
-      region: 'cn',
-      transports: transports({
+    const service = makeService(
+      [target('acct-1', 'uid-1', '一号'), target('acct-2', 'uid-2'), target('acct-3', 'uid-3')],
+      transports({
         'uid-1': { state: 'claimable', dailyCredit: 100 },
         'uid-2': { state: 'checked-in', dailyCredit: 100 },
         'uid-3': { state: 'unavailable' },
       }, {
         'uid-1': { state: 'claimed', credit: 100, streakDays: 2 },
       }, calls),
-    })
+    )
     const sweep = await service.sweepAll()
 
-    // Status first for everyone; exactly one claim, for the one account that
-    // said it still had something to take.
     expect(calls).toEqual(['status:uid-1', 'claim:uid-1', 'status:uid-2', 'status:uid-3'])
     expect(sweep.rows.map(row => ({ id: row.id, status: row.status, outcome: row.outcome }))).toEqual([
-      { id: 'acct-1', status: 'claimable', outcome: 'claimed' },
+      { id: 'acct-1', status: 'checked-in', outcome: 'claimed' },
       { id: 'acct-2', status: 'checked-in', outcome: 'skipped' },
       { id: 'acct-3', status: 'unavailable', outcome: 'skipped' },
     ])
@@ -85,53 +88,46 @@ describe('WorkBuddyCheckinService', () => {
 
   it('never claims an account whose state could not be read', async () => {
     const calls: string[] = []
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1')]),
-      region: 'global',
-      transports: transports({
-        'uid-1': { state: 'unknown', reason: 'status 500' },
-      }, {}, calls),
-    })
+    const service = makeService(
+      [target('acct-1', 'uid-1')],
+      transports({ 'uid-1': { state: 'unknown', reason: 'status 500' } }, {}, calls),
+    )
     const sweep = await service.sweepAll()
-    // A blind claim would be a write made on a guess.
     expect(calls).toEqual(['status:uid-1'])
     expect(sweep.rows[0]).toEqual({
-      id: 'acct-1',
-      status: 'unknown',
-      outcome: 'failed',
-      reason: 'status 500',
+      id: 'acct-1', accountKey: 'uid-1:', status: 'unknown', outcome: 'failed', reason: 'status 500',
     })
   })
 
   it('treats a "already taken" refusal as a skip, not a failure', async () => {
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1')]),
-      region: 'cn',
-      transports: transports(
+    const service = makeService(
+      [target('acct-1', 'uid-1')],
+      transports(
         { 'uid-1': { state: 'claimable' } },
         { 'uid-1': { state: 'already', reason: 'today already checked in' } },
       ),
-    })
+    )
     const sweep = await service.sweepAll()
     expect(sweep.rows[0]).toMatchObject({ status: 'checked-in', outcome: 'skipped', reason: 'today already checked in' })
   })
 
   it('reports a refused claim with the upstream reason', async () => {
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1')]),
-      region: 'cn',
-      transports: transports(
+    const service = makeService(
+      [target('acct-1', 'uid-1')],
+      transports(
         { 'uid-1': { state: 'claimable' } },
         { 'uid-1': { state: 'failed', reason: 'activity ended' } },
       ),
-    })
+    )
     const sweep = await service.sweepAll()
     expect(sweep.rows[0]).toMatchObject({ outcome: 'failed', reason: 'activity ended' })
   })
 
-  it('degrades an unreadable slot store to an empty sweep instead of throwing', async () => {
+  it('degrades an unreadable target resolver to an empty sweep instead of throwing', async () => {
     const service = new WorkBuddyCheckinService({
-      accounts: { list: async () => { throw new Error('ENOENT') } } as unknown as WorkBuddyAccountStore,
+      resolveTargets: async () => { throw new Error('ENOENT') },
+      resolveCredential: async target => target.credential,
+      refreshCredential: async target => target.credential,
       region: 'cn',
       transports: transports({}),
     })
@@ -140,12 +136,8 @@ describe('WorkBuddyCheckinService', () => {
 
   it('caps a sweep so a pathological store cannot fan out unbounded', async () => {
     const calls: string[] = []
-    const slots = Array.from({ length: CHECKIN_MAX_ACCOUNTS + 3 }, (_, index) => slot(`acct-${index}`, `uid-${index}`))
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf(slots),
-      region: 'cn',
-      transports: transports({}, {}, calls),
-    })
+    const targets = Array.from({ length: CHECKIN_MAX_ACCOUNTS + 3 }, (_, index) => target(`acct-${index}`, `uid-${index}`))
+    const service = makeService(targets, transports({}, {}, calls))
     const sweep = await service.sweepAll()
     expect(sweep.rows).toHaveLength(CHECKIN_MAX_ACCOUNTS)
     expect(calls).toHaveLength(CHECKIN_MAX_ACCOUNTS)
@@ -153,29 +145,50 @@ describe('WorkBuddyCheckinService', () => {
 
   it('shares one in-flight sweep between two presses', async () => {
     let statusCalls = 0
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1')]),
-      region: 'cn',
-      transports: {
-        status: async () => { statusCalls += 1; return { state: 'unavailable' } },
-        claim: async () => ({ state: 'claimed' }),
-      },
+    const service = makeService([target('acct-1', 'uid-1')], {
+      status: async () => { statusCalls += 1; return { state: 'unavailable' } },
+      claim: async () => ({ state: 'claimed' }),
     })
     const [first, second] = await Promise.all([service.sweepAll(), service.sweepAll()])
     expect(statusCalls).toBe(1)
     expect(first).toBe(second)
   })
 
-  it('keeps the last sweep readable after it finishes', async () => {
-    const service = new WorkBuddyCheckinService({
-      accounts: accountsOf([slot('acct-1', 'uid-1')]),
-      region: 'cn',
-      transports: transports({ 'uid-1': { state: 'unavailable' } }),
+  it('refreshes the credential once on status 401 and retries the read', async () => {
+    const calls: string[] = []
+    const service = makeService([target('acct-1', 'uid-1')], {
+      status: async cred => {
+        calls.push(`status:${cred.accessToken}`)
+        return cred.accessToken === 'at-uid-1'
+          ? { state: 'unknown', reason: 'status 401', code: 401 }
+          : { state: 'checked-in' }
+      },
+      claim: async () => ({ state: 'claimed' }),
+    }, {
+      refreshCredential: async target => ({ ...target.credential, accessToken: 'fresh-token' }),
     })
-    expect(service.lastOutcome()).toBeUndefined()
-    expect(service.isRunning()).toBe(false)
     const sweep = await service.sweepAll()
-    expect(service.lastOutcome()).toBe(sweep)
-    expect(service.isRunning()).toBe(false)
+    expect(calls).toEqual(['status:at-uid-1', 'status:fresh-token'])
+    expect(sweep.rows[0]).toMatchObject({ status: 'checked-in', outcome: 'skipped' })
+  })
+
+  it('persists the last sweep and confirmed-day markers so a restart remembers today', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-checkin-store-'))
+    try {
+      const store = new WorkBuddyCheckinStore(join(dir, 'checkin.json'))
+      const service = makeService(
+        [target('acct-1', 'uid-1')],
+        transports({ 'uid-1': { state: 'claimable' } }, { 'uid-1': { state: 'claimed', credit: 100 } }),
+        { records: store },
+      )
+      const sweep = await service.sweepAll('auto')
+      expect(sweep.trigger).toBe('auto')
+      expect(service.confirmedToday('uid-1:')).toBe(true)
+      const reloaded = new WorkBuddyCheckinStore(join(dir, 'checkin.json'))
+      expect(reloaded.last()?.rows[0]).toMatchObject({ id: 'acct-1', outcome: 'claimed' })
+      expect(reloaded.day(Date.now()).states['uid-1:']).toBe('claimed')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

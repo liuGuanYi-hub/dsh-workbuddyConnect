@@ -35,7 +35,7 @@
  */
 
 import type { WorkBuddyAccountSlot, WorkBuddyAccountStore } from './accounts-store.ts'
-import type { WorkBuddyCredential } from './auth.ts'
+import { isUpstreamUnauthorized, type WorkBuddyCredential } from './auth.ts'
 import {
   decideAutoSwitch,
   decideRefusalSwitch,
@@ -111,6 +111,10 @@ export interface WorkBuddyAutoSwitchServiceOptions {
   accounts: WorkBuddyAccountStore
   /** The billing reader, normally `WorkBuddyUpstreamClient.fetchCredits`. */
   readCredits: AutoSwitchCreditReader
+  /** Refresh a near-expiry stored credential (and persist back to its slot). */
+  resolveCredential?: (credential: WorkBuddyCredential) => Promise<WorkBuddyCredential>
+  /** Force one refresh after a 401 from the billing endpoint. */
+  refreshCredential?: (credential: WorkBuddyCredential) => Promise<WorkBuddyCredential>
   /** Recorded refusals, consulted so a known-spent account is never chosen. */
   quota?: WorkBuddyQuotaStore
   /** This variant's region, enforced on every candidate. */
@@ -230,6 +234,20 @@ export class WorkBuddyAutoSwitchService {
     return Number.isFinite(value) && value >= 0 ? value : AUTO_SWITCH_DEFAULT_COOLDOWN_MS
   }
 
+  private async readBalance(credential: WorkBuddyCredential): Promise<Awaited<ReturnType<AutoSwitchCreditReader>>> {
+    let initial = credential
+    if (this.options.resolveCredential !== undefined) {
+      initial = await this.options.resolveCredential(credential)
+    }
+    try {
+      return await this.options.readCredits(initial)
+    } catch (error: unknown) {
+      if (!isUpstreamUnauthorized(error) || this.options.refreshCredential === undefined) throw error
+      const refreshed = await this.options.refreshCredential(initial)
+      return await this.options.readCredits(refreshed)
+    }
+  }
+
   /** Whether the cooldown is still running. */
   private coolingDown(): boolean {
     if (this.lastSwitchAtMs === 0) return false
@@ -290,7 +308,7 @@ export class WorkBuddyAutoSwitchService {
       ...slotExpired(slot, nowMs) ? { expired: true } : {},
     }
     try {
-      const credits = await this.options.readCredits(slot.credential)
+      const credits = await this.readBalance(slot.credential)
       // `unlimited` is carried as a flag rather than folded into a number: the
       // upstream's `-1` limit is a sentinel, and any arithmetic on it produces a
       // plausible-looking figure that means the opposite thing.
@@ -451,7 +469,7 @@ export class WorkBuddyAutoSwitchService {
         // rather than failing.
         if (!isRefused) {
           try {
-            const credits = await this.options.readCredits(slot.credential)
+            const credits = await this.readBalance(slot.credential)
             const unlimited = credits.unlimited === true
             observations.push({
               ...observation,

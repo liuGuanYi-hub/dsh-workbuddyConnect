@@ -75,9 +75,9 @@ export interface WorkBuddyStatusRouteOptions {
    */
   quotaCheck?: () => WorkBuddyWebQuotaCheckSection | undefined
   /**
-   * The daily check-in capability and its last sweep. Absent when the host has
-   * no parked accounts to sweep; presence is the card's signal to render the
-   * button, and the getter answers `undefined` until a sweep has run.
+   * The daily check-in section. Always present on hosts with a credential
+   * store (a single unparked desktop account can also check in), carrying
+   * `autoEnabled` even before the first sweep has run.
    */
   checkin?: () => WorkBuddyWebCheckinSection | undefined
   /**
@@ -251,7 +251,12 @@ export async function workBuddyWebStatus(
   const quotaCheck = deps.quotaCheck?.()
   // The check-in sweep rides beside the account rows for the same reason: it is
   // about those parked accounts, and its rows are keyed by the same slot ids.
-  const checkin = deps.checkin?.()
+  let checkin: WorkBuddyWebCheckinSection | undefined
+  try {
+    checkin = deps.checkin?.()
+  } catch {
+    checkin = undefined
+  }
   // Automatic switching rides here too. Resolved through the same defensive
   // path as the others: a section getter that throws must not cost the document
   // the balance the card is primarily there to show.

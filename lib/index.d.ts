@@ -731,6 +731,8 @@ interface WorkBuddyVariant {
    * while the chat path writes the latter.
    */
   quotaCheckFilename: string;
+  /** Basename of the plugin-owned persisted daily check-in record file. */
+  checkinFilename?: string;
   /** Same-origin status route consumed by this variant's card. */
   statusPath: string;
   /** Same-origin probe-control route consumed by this variant's card. */
@@ -1194,6 +1196,8 @@ declare class WorkBuddyCredentialStore {
   private readonly keyProvider;
   private desktopPathOverride;
   private inflight;
+  /** Single-flight refreshes keyed by token, so concurrent sweeps refresh once. */
+  private readonly storedInflight;
   /** Slot store consulted first when configured; undefined keeps legacy behavior. */
   private readonly accounts;
   constructor(options: WorkBuddyStoreOptions);
@@ -1229,6 +1233,28 @@ declare class WorkBuddyCredentialStore {
    * Single-flight, so parallel requests share one refresh.
    */
   resolve(): Promise<WorkBuddyCredential>;
+  /**
+   * Refresh a specific stored credential (a parked slot or the desktop sign-in)
+   * when it is near expiry, persisting the result back to *that* account's own
+   * storage rather than whichever slot happens to be active. Concurrent calls
+   * carrying the same token share one upstream refresh.
+   */
+  resolveStored(credential: WorkBuddyCredential): Promise<WorkBuddyCredential>;
+  /**
+   * Run a read or claim with a fresh credential, retrying at most once after an
+   * upstream 401 with a forced token refresh. A 401 proves the request was not
+   * accepted, so retrying a claim on 401 cannot double-grant a reward.
+   */
+  withStoredCredential<T>(credential: WorkBuddyCredential, operation: (resolved: WorkBuddyCredential) => Promise<T>, isUnauthorized?: (error: unknown) => boolean): Promise<T>;
+  /** Force a single-flight token refresh for a specific stored credential. */
+  refreshStoredForce(credential: WorkBuddyCredential): Promise<WorkBuddyCredential>;
+  private refreshStoredSingleFlight;
+  /**
+   * Write a refreshed token back to the slot it came from. Matching by account
+   * identity (not the active pointer) keeps a refresh for a non-active parked
+   * account from overwriting the account currently selected by the user.
+   */
+  private saveRefreshedFor;
   /**
    * The credential the desktop app itself is signed into right now, ignoring
    * the account slots.
@@ -2065,6 +2091,8 @@ interface Config {
    * next restart. Defaults to {@link AUTO_SWITCH_DEFAULT_THRESHOLD}.
    */
   autoSwitchThreshold?: number;
+  /** Whether to run daily check-in automatically (off by default). */
+  autoCheckin?: boolean;
 }
 declare const Config: z<Config>;
 /**
