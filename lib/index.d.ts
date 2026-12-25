@@ -1022,6 +1022,7 @@ interface WorkBuddyAtRestKeyProviderOptions {
   private readonly wsl;
   private readonly source;
   private readonly spawnHelper;
+  private readonly helperTimeoutReason;
   /**
    * The path discovery settled on, cached only on success. A failure leaves
    * this unset so the next attempt tries again — the user may install or move
@@ -1049,6 +1050,7 @@ interface WorkBuddyAtRestKeyProviderOptions {
    * reach will open them.
    */
   protectorKeyFor(requested: readonly string[]): Promise<Buffer>;
+  private readSource;
   private ingest;
   /**
    * The binary to spawn, or a diagnosable error saying why there is none.

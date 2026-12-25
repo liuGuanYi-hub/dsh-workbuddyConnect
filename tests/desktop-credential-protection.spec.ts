@@ -5,6 +5,7 @@ import { createCipheriv, createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   WorkBuddyAtRestKeyProvider,
+  WorkBuddyElectronPathError,
   WORKBUDDY_ELECTRON_BIN_ENV,
   buildAuthenticatedContextAad,
   classifyDesktopAuthDocument,
@@ -202,6 +203,72 @@ describe('at-rest key provider', () => {
     expect(await provider.protectorKeyFor([KEY_ID])).toEqual(KEY)
     expect(await provider.protectorKeyFor([KEY_ID])).toBe(await provider.protectorKeyFor([KEY_ID]))
     expect(calls).toBe(1)
+  })
+
+  it('retries a Windows helper timeout once and caches the successful key', async () => {
+    let calls = 0
+    const provider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      platform: 'win32',
+      timeoutMs: 123,
+      source: async () => {
+        calls += 1
+        if (calls === 1) {
+          throw new WorkBuddyElectronPathError(
+            'encrypted-credential-unreadable',
+            'the WorkBuddy key helper (C:\\workbuddy\\app.exe) timed out or was killed after 123ms',
+          )
+        }
+        return PAYLOAD_TEXT
+      },
+    })
+    const first = provider.protectorKeyFor([KEY_ID])
+    const concurrent = provider.protectorKeyFor([KEY_ID])
+    expect(await first).toEqual(KEY)
+    expect(await concurrent).toBe(await first)
+    expect(await provider.protectorKeyFor([KEY_ID])).toBe(await first)
+    expect(calls).toBe(2)
+  })
+
+  it.each([
+    ['a non-zero exit', 'win32', true, false, 'exited with code 1'],
+    ['a path error', 'win32', false, false, 'not available'],
+    ['a non-Windows timeout', 'linux', true, true, 'timed out or was killed after 123ms'],
+  ] as const)('does not retry %s', async (_label, platform, typed, timeout, message) => {
+    let calls = 0
+    const error = typed
+      ? new WorkBuddyElectronPathError('encrypted-credential-unreadable', message)
+      : new Error(message)
+    const provider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      platform,
+      timeoutMs: 123,
+      source: async () => {
+        calls += 1
+        throw error
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).rejects.toBe(error)
+    expect(calls).toBe(1)
+  })
+
+  it('reports the original timeout after the one permitted retry also times out', async () => {
+    let calls = 0
+    const timeout = () => new WorkBuddyElectronPathError(
+      'encrypted-credential-unreadable',
+      'the WorkBuddy key helper (C:\\workbuddy\\app.exe) timed out or was killed after 123ms',
+    )
+    const provider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      platform: 'win32',
+      timeoutMs: 123,
+      source: async () => {
+        calls += 1
+        throw timeout()
+      },
+    })
+    await expect(provider.protectorKeyFor([KEY_ID])).rejects.toThrow(/timed out or was killed after 123ms/)
+    expect(calls).toBe(2)
   })
 
   it('shares one in-flight resolution between concurrent callers', async () => {

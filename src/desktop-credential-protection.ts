@@ -1070,6 +1070,7 @@ function parseWindowsUninstallJson(output: string): string | undefined {
   private readonly wsl: () => boolean
   private readonly source: WorkBuddyKeyPayloadSource
   private readonly spawnHelper: (electronPath: string) => Promise<string>
+  private readonly helperTimeoutReason: string
   /**
    * The path discovery settled on, cached only on success. A failure leaves
    * this unset so the next attempt tries again — the user may install or move
@@ -1098,6 +1099,7 @@ function parseWindowsUninstallJson(output: string): string | undefined {
     this.windowsTools = options.windowsTools ?? workBuddyWindowsDiscoveryTools()
     this.discoveryBudgetMs = options.discoveryBudgetMs ?? WORKBUDDY_DISCOVERY_BUDGET_MS
     this.timeoutMs = options.timeoutMs ?? 10_000
+    this.helperTimeoutReason = `timed out or was killed after ${String(this.timeoutMs)}ms`
     this.wsl = options.wsl ?? isWsl
     this.spawnHelper = options.spawnHelper ?? (path => this.spawnAt(path))
     this.source = options.source ?? (() => this.spawnPayload())
@@ -1134,7 +1136,7 @@ function parseWindowsUninstallJson(output: string): string | undefined {
     }
     const cached = this.cache
     if (cached !== undefined && requested.includes(cached.keyId)) return cached.key
-    this.inflight ??= this.source().then(text => this.ingest(text))
+    this.inflight ??= this.readSource().then(text => this.ingest(text))
       .finally(() => {
         this.inflight = undefined
       })
@@ -1147,6 +1149,22 @@ function parseWindowsUninstallJson(output: string): string | undefined {
       )
     }
     return resolved.key
+  }
+
+  private async readSource(): Promise<string> {
+    try {
+      return await this.source()
+    } catch (error) {
+      // A freshly updated Windows Electron can take longer than the helper
+      // timeout on its first launch, then answer quickly. Retry once through
+      // the same resolution path, including explicit paths. Only a timeout
+      // qualifies; bad exits and unusable payloads are never retried.
+      const timedOut = error instanceof WorkBuddyElectronPathError
+        && error.reasonCode === 'encrypted-credential-unreadable'
+        && error.message.includes(this.helperTimeoutReason)
+      if (this.platform !== 'win32' || !timedOut) throw error
+      return await this.source()
+    }
   }
 
   private ingest(text: string): ResolvedKey {
@@ -1423,7 +1441,7 @@ function parseWindowsUninstallJson(output: string): string | undefined {
           // Code and reason only: stdout/stderr can carry paths or crash dumps,
           // and the payload must never appear in a message.
           const reason = error.killed === true
-            ? `timed out or was killed after ${String(this.timeoutMs)}ms`
+            ? this.helperTimeoutReason
             : error.code !== undefined
               ? `exited with code ${String(error.code)}`
               : 'could not be started'
