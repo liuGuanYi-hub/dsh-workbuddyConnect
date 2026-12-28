@@ -327,6 +327,13 @@ export class WorkBuddyAccountStore {
     return slot?.credential
   }
 
+  /** The active slot document (id, timestamps, credential), or undefined. */
+  async activeSlot(): Promise<WorkBuddyAccountSlot | undefined> {
+    const activeId = await this.activeId()
+    if (activeId === undefined) return undefined
+    return await this.readSlot(activeId)
+  }
+
   /**
    * Archive a credential as a slot, keyed by its uid.
    *

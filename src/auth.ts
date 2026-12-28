@@ -8,12 +8,12 @@
  * @module dsh-workbuddy-connect/auth
  */
 
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { WorkBuddyAccountStore, sameAccountIdentity } from './accounts-store.ts'
+import { WorkBuddyAccountStore, sameAccountIdentity, type WorkBuddyAccountSlot } from './accounts-store.ts'
 import { regionOf, WorkBuddyUpstreamError } from './upstream.ts'
 import { isWsl } from './wsl.ts'
 import {
@@ -611,8 +611,9 @@ export class WorkBuddyCredentialStore {
    */
   private async activeSlotCredential(): Promise<WorkBuddyCredential | undefined> {
     if (this.accounts === undefined) return undefined
-    const credential = await this.accounts.activeCredential()
-    if (credential === undefined) return undefined
+    const slot = await this.accounts.activeSlot()
+    if (slot === undefined) return undefined
+    const credential = slot.credential
     if (this.variant !== undefined) {
       const region = regionOf(credential.domain)
       if (region !== this.variant.region) {
@@ -626,7 +627,59 @@ export class WorkBuddyCredentialStore {
         )
       }
     }
-    return credential
+    return await this.adoptDesktopCredential(slot)
+  }
+
+  /**
+   * Adopt a fresher desktop credential for the same account the active slot
+   * holds.
+   *
+   * A parked slot breaks once the desktop app refreshes or re-signs into the
+   * same account: the app's new token supersedes the parked access token
+   * server-side, while the slot's stored `expiresAtMs` has not moved and is
+   * still in the future — so the plugin keeps sending the rejected token and
+   * every catalog / credit read answers 401 (observed 2026-12-28 with
+   * WorkBuddy 5.13.2). A same-account desktop credential with a later expiry
+   * is adopted and written back into the slot. A desktop signed into a
+   * different account is ignored: pinning another account is the whole point
+   * of slots. The desktop file is only opened when its mtime is newer than
+   * the slot's last write, so the common case costs one stat and a user
+   * without the desktop binary never pays for a failed discovery on each read.
+   */
+  private async adoptDesktopCredential(slot: WorkBuddyAccountSlot): Promise<WorkBuddyCredential> {
+    const modifiedAtMs = await this.desktopCredentialModifiedAtMs()
+    if (modifiedAtMs === undefined || modifiedAtMs <= slot.updatedAtMs) return slot.credential
+    let desktop: WorkBuddyCredential | undefined
+    try {
+      desktop = await this.readDesktop()
+    } catch {
+      return slot.credential
+    }
+    if (desktop === undefined) return slot.credential
+    if (!sameAccountIdentity(desktop, slot.credential)) return slot.credential
+    if (this.variant !== undefined && regionOf(desktop.domain) !== this.variant.region) return slot.credential
+    if (desktop.expiresAtMs <= slot.credential.expiresAtMs) return slot.credential
+    try {
+      await this.accounts?.updateCredential(slot.id, desktop)
+    } catch {
+      // Still serve the fresh desktop token for this read; the next read retries the write.
+    }
+    return desktop
+  }
+
+  /** Latest mtime among the existing desktop auth candidates, if any. */
+  private async desktopCredentialModifiedAtMs(): Promise<number | undefined> {
+    let newest: number | undefined
+    for (const desktopPath of this.resolveDesktopCandidates()) {
+      try {
+        const info = await stat(desktopPath)
+        if (newest === undefined || info.mtimeMs > newest) newest = info.mtimeMs
+      } catch (error: unknown) {
+        if (isENOENT(error)) continue
+        return undefined
+      }
+    }
+    return newest
   }
 
   /** The account store governing slot mode, when this profile uses one. */

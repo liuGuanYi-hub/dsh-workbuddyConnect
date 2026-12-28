@@ -148,6 +148,47 @@ describe('slot mode serves the selected account', () => {
     })
   })
 
+  it('adopts a fresher desktop token for the same account as the active slot', async () => {
+    const dir = await tempDir('wb-slot-')
+    await tempHome()
+    const accounts = new WorkBuddyAccountStore({ variant: CN_VARIANT })
+    const slot = await accounts.save(credential({
+      uid: 'uid-same',
+      accessToken: 'at-stale',
+      expiresAtMs: Date.now() + 86_400_000,
+    }))
+
+    // The app refreshed the same account: same uid, later expiry, newer file.
+    await new Promise(resolve => setTimeout(resolve, 30))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, desktopDoc({
+      uid: 'uid-same',
+      accessToken: 'at-fresh',
+      expiresAt: Date.now() + 14 * 86_400_000,
+    }))
+
+    const store = storeFor({ desktopPath: desktop, ownPath: join(dir, 'own.json'), accounts })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-fresh', uid: 'uid-same' })
+    // The slot itself was brought up to date, so switching away and back keeps it fresh.
+    expect((await accounts.readSlot(slot.id))?.credential.accessToken).toBe('at-fresh')
+  })
+
+  it('keeps the parked slot when the desktop file predates its last write', async () => {
+    const dir = await tempDir('wb-slot-')
+    await tempHome()
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, desktopDoc({ uid: 'uid-same', accessToken: 'at-old-file', expiresAt: Date.now() + 30 * 86_400_000 }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    const accounts = new WorkBuddyAccountStore({ variant: CN_VARIANT })
+    await accounts.save(credential({ uid: 'uid-same', accessToken: 'at-slot', expiresAtMs: Date.now() + 86_400_000 }))
+
+    // Even with a later desktop expiry, an untouched older desktop file does
+    // not replace a newer slot write (the key helper is not spawned for it).
+    const store = storeFor({ desktopPath: desktop, ownPath: join(dir, 'own.json'), accounts })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-slot', source: 'dsh' })
+  })
+
   it('switches accounts by moving the pointer', async () => {
     const dir = await tempDir('wb-slot-')
     await tempHome()
