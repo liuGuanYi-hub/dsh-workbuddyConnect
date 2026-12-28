@@ -13,7 +13,7 @@
 ```text
 请帮我安装并验证 DSH（DeepSeek Harness）插件 dsh-workbuddy-connect（项目地址：https://github.com/corrinehu/dsh-workbuddy-connect）：
 先阅读项目 README，确认我实际使用的界面（Web / Desktop / TUI）与 DSH 内核版本，桌面版以 App 内置核心为准，不要用独立 CLI 的版本代替；
-再按版本对应关系选择插件版本（0.3.0-rc.2→0.7.9-fork.12、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
+再按版本对应关系选择插件版本（0.4.0-rc.1→0.7.9-fork.13、0.3.0-rc.2→0.7.9-fork.12、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
 任何本地文件或配置改动，先征得我同意并做好备份；
 装完后验证模型选择器里出现 WorkBuddy 分组，并陪我完成一次简短对话；
 若 Desktop 安装仍因 generation 校验失败（如 @types/retry 误报），请如实报告、参照上游 dataelement/dsh-desktop#688，并建议我改用独立的 Web / TUI，不要修改依赖包或绕过校验。
@@ -23,7 +23,8 @@
 
 | DSH 内核 | 推荐插件版 |
 |---|---|
-| 0.3.0-rc.2 | **0.7.9-fork.12**（本 fork 的本地构建，见「版本兼容与历史版本」） |
+| 0.4.0-rc.1 | **0.7.9-fork.13**（本 fork 的本地构建，见「版本兼容与历史版本」） |
+| 0.3.0-rc.2 | 0.7.9-fork.12（本 fork 历史构建） |
 | 0.2.1-rc.2 / rc.1 | 0.7.8-fork.8（本 fork 历史构建） |
 | 0.2.0-rc.2 | 0.7.6（npm latest） |
 | 0.2.0-rc.1 | 0.7.0 |
@@ -146,6 +147,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 | DSH 内核 | 推荐插件版 | 注意事项 |
 |---|---|---|
+| `0.4.0-rc.1` | `0.7.9-fork.13`（本 fork） | 适配 DSH 0.4.0-rc.1 内核：七个 DSH 服务 peer 放宽到 `^0.4.0-rc.1`，cordis `^4.3.0`、schemastery `^3.21.0`，pi-ai 固定 `1.11.0`；客户端入口 inject 改用 cordis 4.3 的 `remote:session` 冒号写法避免 Desktop 渲染层拒绝。`engines.node` 同步内核的 `^24.22.3 || >=26.13.1`；服务层接口经核对无破坏性变更，多账号、额度检测、每日签到、自动切换等 fork 功能不变。 |
 | `0.3.0-rc.2` | `0.7.9-fork.12`（本 fork） | 合入上游 0.7.9 的三项改动并适配 0.3.0-rc.2 内核：现代 `SettingsForms` 下恢复国际版最大上下文窗口开关并持久化（按 profile entry id 绑定、延迟绑定退避重试、监听文档更新、写入回读校验）；本地 shim 绑定端口时跳过 fetch 规范禁用端口（6000 / 10080 等），避免被分到禁用端口导致国际版 502；明细页同名积分包合并为一行。保留 fork.9–fork.11 的 0.3.0 适配、WorkBuddy 5.13+ 布局兼容与模型默认筛选。fork 构建不再提示上游更新。 |
 | `0.2.1-rc.2` | `0.7.8-fork.8`（本 fork 历史构建） | 本仓库的 fork 构建：上游 0.7.8 的全部功能 + 多账号/重命名/额度检测/自动切换账号 + 国内版渠道指纹改写，依赖用 caret 放宽到 `^0.2.1-rc.1`（同时兼容 rc.1 与 rc.2）。上游 0.7.8 把 peer 精确钉在 `0.2.1-rc.2`，换一个 rc 就会判不兼容，所以本 fork 继续用放宽写法。 |
 | `0.2.1-rc.1` | `0.7.8-fork.8`（本 fork） | 同上，同一构建同时兼容 rc.1 与 rc.2。 |
@@ -157,6 +159,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 历次更新（完整记录见 [releases](https://github.com/corrinehu/dsh-workbuddy-connect/releases)）：
 
+- **0.7.9-fork.13**（本 fork）：**适配 DSH 0.4.0-rc.1 内核**。DSH 0.4.0-rc.1 把 `@deepseek-ai/dsh-*` 升到 `0.4.0-rc.1`、cordis 升到 4.3.0、schemastery 升到 3.21.0、pi-ai 升到 1.11.0，而上游 0.7.9 的 peer 仍精确钉在 `0.2.1-rc.2`，插件面板会报「与 DSH 0.4.0-rc.1 不兼容」。逐包比对两代类型声明后确认服务层接口无破坏性改动：`dsh-llm` 只在 `LlmFailure`/响应上新增可选 `traceId`、给 `max-tokens` 加可选 `maxTokens`；`dsh-llm-pi-ai` 新增 Gemini `thinkingConfig`/`requiresToolCallId` 与图像默认尺寸常量，`ResolvedPiAiProviderProfile` / `PiAiAdapterOptions` 形状不变；`dsh-settings`、`dsh-home-paths`、`dsh-atomic-write`、`dsh-attachment` 均为文档或可选字段变化（`coordinateSpace`）。唯一必须改的是 cordis 4.3 把关联服务名的分隔符由 `.` 统一为 `:`：宿主客户端包（如 `dsh-client-ui-model-selection`）已 inject `remote:session`，旧点号仅靠过渡归一化；本版把客户端入口的 `inject` 从 `remote.session` 改为 `remote:session`。依赖与元数据方面：七个服务 peer 放宽到 `^0.4.0-rc.1`，cordis `^4.3.0`、schemastery `^3.21.0`，pi-ai 固定 `1.11.0`（`REQUIRED_PI_AI_VERSION` 同步），devDeps 全部升到 `0.4.0-rc.1`。其余功能（模型目录、多账号切换、额度检测、自动切换、默认显隐筛选、更新提醒关闭）保持不变。
 - **0.7.9-fork.12**（本 fork）：**合入上游 0.7.9 功能并关闭 fork 构建的更新提醒**。上游 0.7.9 的 peer 仍精确钉在 `0.2.1-rc.2` 内核、无法直接装到 0.3.0-rc.2 上，因此本版把它的三项改动移植进 fork：① **现代 `SettingsForms` 下恢复国际版「使用上游声明的最大上下文窗口」开关**：把该字段（以及自动切换账号相关字段）标为 `.volatile()`，按本插件 profile entry id 从 `describe()` 读取实时值，延迟出现时按 250ms→8s 退避重试，监听 `settings/document-updated` 重绑，写入通过 `update` 并回读校验；修复延迟初始化与设置持久化。② **避免本地 shim 绑定到 fetch 禁用端口**：`listen(0)` 可能分到 6000 / 10080 等 fetch 规范禁用端口，pi-ai 的 fetch 会在建连前直接失败（表现为国际版 502），现在检测到禁用端口即关闭并重新绑定（最多 16 次）。③ **同名积分包合并展示**：明细页把 `packageName` 相同的条目合并为一行（余量相加；任一包大小未知则保持未知；任一不限量则整组显示不限量），减少重复条目。同时关闭更新提醒：`-fork.N` 版本不再请求 npm dist-tags，更新检查直接返回已是最新，不再弹出「发现新版本 0.7.9」。上游 0.7.9 的其余行为（模型目录、探测、fork 的多账号/自动切换/默认显隐筛选等）保持不变。
 - **0.7.8-fork.11**（本 fork）：**模型默认只勾选免费、DeepSeek 以及价格比 DeepSeek 低的模型**。过去新账号默认所有模型都打勾，容易在模型选择器里误选高价模型；本版对尚未手动调整过显隐的账号启用默认筛选：免费模型（`free` 或 `x0.00`）、DeepSeek 系列（id 或名称含 DeepSeek）始终勾选；其余模型以目录中**最低的 DeepSeek 付费价**为基准（目前两版均为 DeepSeek-V4.1-Flash 的 `x0.11`），价格严格低于该基准才勾选，价格相同或更高、以及有基准但读不到价格的模型默认不勾选；目录里没有任何带价格的 DeepSeek 模型时不做默认隐藏（避免目录字段变动时清空选择器）。默认规则按当前目录实时计算（含限时促销，促销免费期间照常勾选），首次手动勾选/取消时会把当时的默认隐藏列表固化为该账号的显式配置并持久化，此后不再被目录变化覆盖；已保存的手动配置保持不变。卡片提示文案同步说明默认规则。
 - **0.7.8-fork.10**（本 fork）：**兼容 WorkBuddy 5.13+ 的新版安装与登录布局**。新版桌面 App 把登录文件迁到按产品分开的目录（国内版 `~/.workbuddy/auth/workbuddy-desktop.info`、国际版 `~/.workbuddy-ai/auth/workbuddy-desktop-ai.info`），真正的 Electron 本体放在 `versions/<版本>/<产品>-app.exe`（如 `WorkBuddy-app.exe` / `WorkBuddyAI-app.exe`），外层 exe 只是启动器；旧版发现逻辑只认 `CodeBuddyExtension` 凭据目录和旧布局，导致国内版卡片显示「未登录」、国际版报 `did not match the expected app layout`。本版把新凭据目录加入探测顺序，并能从启动器解析到 `versions/` 下最高版本、布局完整的 Electron 本体（注册表直接指向版本化 exe 也接受）；`WORKBUDDY_AUTH_FILE` / `WORKBUDDY_ELECTRON_BIN`（国际版 `WORKBUDDY_AI_AUTH_FILE` / `WORKBUDDY_AI_ELECTRON_BIN`）显式覆盖仍然可用。
@@ -178,7 +181,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 固定版本安装示例：`dsh plugin --profile web add dsh-workbuddy-connect@0.7.6`。
 
-**`@earendil-works/pi-ai` 的版本跟着内核走，不要手改**：0.2.0-rc.2 一代内核要 `^0.87.1`，0.2.1-rc.1 一代要 `1.3.0`（fork.8 固定），0.3.0-rc.2 一代要 `1.9.0`（fork.9 固定）；0.7.2 起由插件自带。第三方插件管理器的「可更新」提示不校验 peer 约束、不能照做（[#86](https://github.com/corrinehu/dsh-workbuddy-connect/issues/86)）；历史遗留的 `overrides: {'@earendil-works/pi-ai': '0.87.1'}` 在 0.2.1 内核上反而会让插件加载到错误代际，升级内核时请一并清掉。
+**`@earendil-works/pi-ai` 的版本跟着内核走，不要手改**：0.2.0-rc.2 一代内核要 `^0.87.1`，0.2.1-rc.1 一代要 `1.3.0`（fork.8 固定），0.3.0-rc.2 一代要 `1.9.0`（fork.9 固定），0.4.0-rc.1 一代要 `1.11.0`（fork.13 固定）；0.7.2 起由插件自带。第三方插件管理器的「可更新」提示不校验 peer 约束、不能照做（[#86](https://github.com/corrinehu/dsh-workbuddy-connect/issues/86)）；历史遗留的 `overrides: {'@earendil-works/pi-ai': '0.87.1'}` 在 0.2.1 内核上反而会让插件加载到错误代际，升级内核时请一并清掉。
 
 ## 免责声明
 
