@@ -851,6 +851,8 @@ declare class WorkBuddyAccountStore {
   isEnabled(): Promise<boolean>;
   /** The active slot's credential, or undefined when none applies. */
   activeCredential(): Promise<WorkBuddyCredential | undefined>;
+  /** The active slot document (id, timestamps, credential), or undefined. */
+  activeSlot(): Promise<WorkBuddyAccountSlot | undefined>;
   /**
    * Archive a credential as a slot, keyed by its uid.
    *
@@ -1281,6 +1283,25 @@ declare class WorkBuddyCredentialStore {
    * the two cannot drift apart.
    */
   private activeSlotCredential;
+  /**
+   * Adopt a fresher desktop credential for the same account the active slot
+   * holds.
+   *
+   * A parked slot breaks once the desktop app refreshes or re-signs into the
+   * same account: the app's new token supersedes the parked access token
+   * server-side, while the slot's stored `expiresAtMs` has not moved and is
+   * still in the future — so the plugin keeps sending the rejected token and
+   * every catalog / credit read answers 401 (observed 2026-12-28 with
+   * WorkBuddy 5.13.2). A same-account desktop credential with a later expiry
+   * is adopted and written back into the slot. A desktop signed into a
+   * different account is ignored: pinning another account is the whole point
+   * of slots. The desktop file is only opened when its mtime is newer than
+   * the slot's last write, so the common case costs one stat and a user
+   * without the desktop binary never pays for a failed discovery on each read.
+   */
+  private adoptDesktopCredential;
+  /** Latest mtime among the existing desktop auth candidates, if any. */
+  private desktopCredentialModifiedAtMs;
   /** The account store governing slot mode, when this profile uses one. */
   accountStore(): WorkBuddyAccountStore | undefined;
   /**
