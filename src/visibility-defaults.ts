@@ -19,6 +19,13 @@
  * compare against and the policy hides nothing — failing open keeps a catalog
  * whose price fields changed from emptying the picker.
  *
+ * The international variant can pass {@link FALLBACK_DEEPSEEK_REFERENCE_RATE}
+ * as a fallback reference: its live catalog drops the DeepSeek rate during a
+ * promotion (the server writes the discounted price into the rate field, so
+ * the original is unknown) and its shipped fallback snapshot gained a priced
+ * DeepSeek row in fork.14. With the fallback reference the same default rule
+ * still hides expensive rows when the catalog alone cannot name a reference.
+ *
  * @module dsh-workbuddy-connect/visibility-defaults
  */
 
@@ -43,6 +50,13 @@ export function modelCreditsRate(model: Pick<WorkBuddyModelInfo, 'billing'>): nu
   const value = Number(match[1])
   return Number.isFinite(value) ? value : undefined
 }
+
+/**
+ * Known paid DeepSeek rate used when the international catalog carries no
+ * priced DeepSeek row of its own: both endpoints price DeepSeek-V4.1-Flash at
+ * `x0.11` (fork.11 note). The CN variant keeps failing open in that case.
+ */
+export const FALLBACK_DEEPSEEK_REFERENCE_RATE = 0.11
 
 /** Whether a model belongs to the DeepSeek family (by id or display name). */
 export function isDeepSeekModel(model: Pick<WorkBuddyModelInfo, 'id' | 'name'>): boolean {
@@ -75,10 +89,19 @@ export function deepSeekReferenceRate(models: readonly WorkBuddyRatedModel[]): n
  *
  * A model whose rate cannot be read is hidden once a reference exists: its
  * price cannot be shown to be lower than DeepSeek's. Returns an empty list
- * when no DeepSeek reference rate is available (fail open).
+ * when no DeepSeek reference rate is available and no fallback reference was
+ * supplied (fail open).
+ *
+ * @param models - the catalog currently served.
+ * @param fallbackReferenceRate - reference to use when the catalog itself
+ *   carries no priced DeepSeek row (the international variant passes
+ *   {@link FALLBACK_DEEPSEEK_REFERENCE_RATE}).
  */
-export function defaultHiddenModelIds(models: readonly WorkBuddyRatedModel[]): string[] {
-  const reference = deepSeekReferenceRate(models)
+export function defaultHiddenModelIds(
+  models: readonly WorkBuddyRatedModel[],
+  fallbackReferenceRate?: number,
+): string[] {
+  const reference = deepSeekReferenceRate(models) ?? fallbackReferenceRate
   if (reference === undefined) return []
   return models
     .filter(model => {

@@ -23,7 +23,7 @@ import { atRestKeyProviderFor, WorkBuddyAtRestKeyProvider } from './desktop-cred
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, WorkBuddyCatalog } from './catalog.ts'
 import { workbuddyCatalogPath, WorkBuddyCatalogStore } from './catalog-store.ts'
 import { WorkBuddyVisibilityStore, workbuddyVisibilityPath } from './visibility-store.ts'
-import { defaultHiddenModelIds } from './visibility-defaults.ts'
+import { FALLBACK_DEEPSEEK_REFERENCE_RATE, defaultHiddenModelIds } from './visibility-defaults.ts'
 import { WorkBuddyQuotaStore, workbuddyQuotaPath } from './quota-state.ts'
 import { WorkBuddyQuotaCheckService } from './quota-check-service.ts'
 import { WorkBuddyQuotaCheckStore, workbuddyQuotaCheckPath } from './quota-check-store.ts'
@@ -535,6 +535,18 @@ export function visibilityAccountOf(credential: Pick<WorkBuddyCredential, 'uid' 
 }
 
 /**
+ * Default hidden ids for a variant: the CN variant evaluates the catalog alone
+ * (failing open); the international variant passes the known 0.11 reference so
+ * a live catalog without a priced DeepSeek row still hides expensive models.
+ */
+function defaultHiddenFor(runtime: VariantRuntime): readonly string[] {
+  return defaultHiddenModelIds(
+    runtime.catalog.current(),
+    runtime.variant.region === 'global' ? FALLBACK_DEEPSEEK_REFERENCE_RATE : undefined,
+  )
+}
+
+/**
  * Model ids hidden from the picker for one account: its own saved list once
  * it has one (even an explicit empty list), otherwise the default policy
  * evaluated against the catalog currently being served.
@@ -542,7 +554,7 @@ export function visibilityAccountOf(credential: Pick<WorkBuddyCredential, 'uid' 
 function effectiveHiddenModels(runtime: VariantRuntime, account: string): readonly string[] {
   return runtime.visibilityStore.has(account)
     ? runtime.visibilityStore.disabled(account)
-    : defaultHiddenModelIds(runtime.catalog.current())
+    : defaultHiddenFor(runtime)
 }
 
 /** Read the configured explicit auth-file path for one variant. */
@@ -1345,7 +1357,7 @@ export function apply(ctx: Context, config: Config): void {
             // into the saved list, so the models it was hiding stay hidden.
             const defaults = runtime.visibilityStore.has(account)
               ? []
-              : defaultHiddenModelIds(runtime.catalog.current())
+              : defaultHiddenFor(runtime)
             runtime.visibilityStore.setVisible(account, modelId, visible, defaults)
           } catch (error: unknown) {
             // A toggle that did not persist must not be reported as saved.

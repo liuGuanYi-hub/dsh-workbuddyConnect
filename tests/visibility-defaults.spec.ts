@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WorkBuddyModelInfo } from '../src/catalog.ts'
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS } from '../src/catalog.ts'
 import {
+  FALLBACK_DEEPSEEK_REFERENCE_RATE,
   deepSeekReferenceRate,
   defaultHiddenModelIds,
   isDeepSeekModel,
@@ -115,8 +116,37 @@ describe('default hidden models', () => {
     expect(hidden).toContain('kimi-k3-2')
   })
 
-  it('the international fallback has no priced DeepSeek row yet, so it hides nothing', () => {
-    expect(deepSeekReferenceRate(FALLBACK_WORKBUDDY_AI_MODELS)).toBeUndefined()
-    expect(defaultHiddenModelIds(FALLBACK_WORKBUDDY_AI_MODELS)).toEqual([])
+  it('uses the international fallback reference when a live catalog has no priced DeepSeek row', () => {
+    // During an international promotion the server writes the discounted price
+    // into the rate field; the original becomes unknown, so the live catalog
+    // can lack a DeepSeek reference. The international variant passes 0.11 and
+    // keeps the default rule instead of showing everything.
+    const unpricedLive = [
+      model('deepseek-v4.1-flash', 'DeepSeek-V4.1-Flash', { free: false, rateUnknown: true }),
+      model('gpt-5.6-luna', 'GPT-5.6-Luna', { credits: 'x0.14', free: false }),
+      model('glm-5.3', 'GLM-5.3', { credits: 'x0.79', free: false }),
+      model('promo-free', 'Promo Free', { credits: 'x0.00', free: true }),
+    ]
+    expect(FALLBACK_DEEPSEEK_REFERENCE_RATE).toBe(0.11)
+    expect(defaultHiddenModelIds(unpricedLive)).toEqual([])
+    const hidden = defaultHiddenModelIds(unpricedLive, FALLBACK_DEEPSEEK_REFERENCE_RATE)
+    // DeepSeek rows stay exempt even when unpriced; other unpriced rows hide.
+    expect(hidden).toEqual(['gpt-5.6-luna', 'glm-5.3'])
+  })
+
+  it('applies the same default policy to the built-in international fallback roster', () => {
+    // The international DeepSeek row is priced x0.11 (matching the CN roster).
+    // No international row is free or cheaper than x0.11, so only DeepSeek
+    // starts checked; every other model (including rows whose price is
+    // unknown) starts unchecked.
+    expect(deepSeekReferenceRate(FALLBACK_WORKBUDDY_AI_MODELS)).toBe(0.11)
+    const hidden = defaultHiddenModelIds(FALLBACK_WORKBUDDY_AI_MODELS)
+    const visible = FALLBACK_WORKBUDDY_AI_MODELS.map(entry => entry.id).filter(id => !hidden.includes(id))
+    expect(visible).toEqual(['deepseek-v4.1-flash'])
+    expect(hidden).toContain('hy4-preview-f')
+    expect(hidden).toContain('hy3')
+    expect(hidden).toContain('default-model')
+    expect(hidden).toContain('gpt-6-astra')
+    expect(hidden).toContain('gpt-5.6-luna')
   })
 })
