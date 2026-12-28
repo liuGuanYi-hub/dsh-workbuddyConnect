@@ -114,7 +114,7 @@ export const BUNDLE_NAME = 'dsh-workbuddy-connect'
 // Declaring that dependency at the client entry is required by the Desktop
 // renderer; without it Cordis rejects `directoryFor()` before this bundle can
 // finish registering its contributions.
-export const inject = ['slots', 'locale', 'remote', 'remote.session']
+export const inject = ['slots', 'locale', 'remote', 'remote:session']
 
 /** Prefix every guarded client contribution's degradation logs with this. */
 const CLIENT_CONTRIBUTION_FAILED = '[dsh-workbuddy-connect] client contribution failed to load (host provider unaffected):'

@@ -69,7 +69,7 @@ function materialiseSecondCopy(): { root: string; dir: string } {
   cpSync(source, dir, { recursive: true })
   const deps = join(dir, 'node_modules')
   mkdirSync(deps, { recursive: true })
-  // pi-ai 1.9.0 declares scoped sibling packages (@earendil-works/pi-schema,
+  // pi-ai 1.11.0 declares scoped sibling packages (@earendil-works/pi-schema,
   // pi-telemetry) as well as the unscoped SDKs the fixture used to hardcode.
   // Mirror every declared dependency the installed store carries so a future
   // pi-ai release cannot silently fall outside the second copy.

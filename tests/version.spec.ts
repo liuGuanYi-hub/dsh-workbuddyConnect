@@ -59,14 +59,14 @@ describe('peer manifest pins the verified DSH cores', () => {
    * nobody verified. Upstream therefore pinned the seven DSH service peers to
    * exactly the core each release was smoke-tested on.
    *
-   * This fork departs from that pin for one measured reason: the 0.3.0-rc.2
-   * desktop update moved the host past the 0.2.x series, and DSH rejects a
+   * This fork departs from that pin for one measured reason: the 0.4.0-rc.1
+   * desktop update moved the host past the 0.3.x series, and DSH rejects a
    * plugin whose peers do not satisfy the *runtime* version (it evaluates
    * `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`
-   * over each `@deepseek-ai/dsh-*` peer). An exact rc.2 pin turns every host
+   * over each `@deepseek-ai/dsh-*` peer). An exact rc.1 pin turns every host
    * upgrade into "plugin flagged incompatible" even when the plugin's own
-   * surface is unchanged. The peers therefore carry the 0.3.0-rc.2 caret
-   * arm, which the runtime checker accepts for 0.3.0-rc.2 and later 0.3.x cores;
+   * surface is unchanged. The peers therefore carry the 0.4.0-rc.1 caret
+   * arm, which the runtime checker accepts for 0.4.0-rc.1 and later 0.4.x cores;
    * every core this fork actually ran on is listed in the compatibility
    * table, so an unverified core is a documented gap rather than a silent
    * claim.
@@ -91,13 +91,43 @@ describe('peer manifest pins the verified DSH cores', () => {
     '@deepseek-ai/dsh-settings',
   ] as const
 
-  it('each DSH service peer admits the 0.3.0-rc.2 runtime', () => {
+  it('each DSH service peer admits the 0.4.0-rc.1 runtime', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string> }
     for (const name of DSH_SERVICE_PEERS) {
-      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('^0.3.0-rc.2')
+      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('^0.4.0-rc.1')
     }
+  })
+
+  it('Node engines follow the 0.4.0-rc.1 kernel requirement', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { engines: { node: string } }
+    // dsh@0.4.0-rc.1 declares engines.node `^24.22.3 || >=26.13.1` (unchanged
+    // from 0.3.0-rc.2); the plugin cannot run on a Node the core refuses.
+    expect(pkg.engines.node).toBe('^24.22.3 || >=26.13.1')
+  })
+
+  it('cordis and schemastery peers follow the 0.4.0-rc.1 generation', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { peerDependencies: Record<string, string> }
+    // 0.4.0-rc.1 embeds cordis 4.3.0 (colon-separated associated service
+    // names) and schemastery 3.21.0; a 4.2 peer would flag the plugin as
+    // incompatible on a 0.4 host.
+    expect(pkg.peerDependencies['@deepseek-ai/cordis']).toBe('^4.3.0')
+    expect(pkg.peerDependencies['@deepseek-ai/schemastery']).toBe('^3.21.0')
+  })
+
+  it('client entry declares the cordis 4.3 colon-separated session remote', () => {
+    // Cordis 4.3 normalizes legacy dot names for transition only; host
+    // packages (dsh-client-ui-model-selection) already inject
+    // `remote:session`, and the Desktop renderer checks the declared injects
+    // before the bundle finishes registering. Keep the canonical colon form.
+    const source = readFileSync(new URL('../src/client/index.tsx', import.meta.url), 'utf8')
+    expect(source).toContain("export const inject = ['slots', 'locale', 'remote', 'remote:session']")
+    expect(source).not.toContain("'remote.session'")
   })
 
   it('pi-ai is a pinned runtime dependency, not a peer', () => {
@@ -114,13 +144,13 @@ describe('peer manifest pins the verified DSH cores', () => {
     // pi-ai at the profile root wins bare-specifier resolution and the plugin
     // loads the wrong generation. A regular dependency installs beside the
     // plugin and resolves first, whatever the profile root holds.
-    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('1.9.0')
+    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('1.11.0')
     expect(
       pkg.peerDependencies['@earendil-works/pi-ai'],
       'pi-ai must not also be a peer: a peer declaration is what allowed the hoisted copy to win',
     ).toBeUndefined()
     // The dev entry keeps local builds and tests on the same generation, and
     // stays exact so no caret can widen the supported set by itself.
-    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('1.9.0')
+    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('1.11.0')
   })
 })
