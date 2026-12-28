@@ -1888,9 +1888,15 @@ declare function deepSeekReferenceRate(models: readonly WorkBuddyRatedModel[]): 
  *
  * A model whose rate cannot be read is hidden once a reference exists: its
  * price cannot be shown to be lower than DeepSeek's. Returns an empty list
- * when no DeepSeek reference rate is available (fail open).
+ * when no DeepSeek reference rate is available and no fallback reference was
+ * supplied (fail open).
+ *
+ * @param models - the catalog currently served.
+ * @param fallbackReferenceRate - reference to use when the catalog itself
+ *   carries no priced DeepSeek row (the international variant passes
+ *   {@link FALLBACK_DEEPSEEK_REFERENCE_RATE}).
  */
-declare function defaultHiddenModelIds(models: readonly WorkBuddyRatedModel[]): string[];
+declare function defaultHiddenModelIds(models: readonly WorkBuddyRatedModel[], fallbackReferenceRate?: number): string[];
 //#endregion
 //#region src/probe-service.d.ts
 /** What the caller learns about a completed probe. */
