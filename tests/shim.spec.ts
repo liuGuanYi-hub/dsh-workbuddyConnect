@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import { WorkBuddyQuotaStore, quotaAccountOf } from '../src/quota-state.ts'
 import { isFetchBlockedPort } from '../src/loopback.ts'
 import { createWorkBuddyShim, type WorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyChatResult } from '../src/upstream.ts'
+import type { WorkBuddyCredential, WorkBuddyStoreOptions } from '../src/auth.ts'
 import { CN_VARIANT } from '../src/variants.ts'
 
 const CLEANUP: (() => Promise<void>)[] = []
@@ -21,7 +23,9 @@ afterEach(async () => {
 interface Harness {
   shim: WorkBuddyShim
   store: WorkBuddyCredentialStore
+  desktopPath: string
   upstreamBodies: string[]
+  upstreamCredentials: WorkBuddyCredential[]
   upstreamResponse: () => WorkBuddyChatResult
   quota: WorkBuddyQuotaStore
 }
@@ -57,7 +61,7 @@ function rawRequest(options: {
 
 async function startShim(
   upstreamResponse: () => WorkBuddyChatResult,
-  options: { withQuota?: boolean, accounts?: WorkBuddyAccountStore } = {},
+  options: { withQuota?: boolean, accounts?: WorkBuddyAccountStore, refresh?: WorkBuddyStoreOptions['refresh'] } = {},
 ): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), 'wb-shim-'))
   CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
@@ -69,7 +73,9 @@ async function startShim(
   const store = new WorkBuddyCredentialStore({
     desktopPath: desktop,
     ownPath: join(dir, 'own.json'),
-    refresh: async () => ({ accessToken: 'unused' }),
+    // Default: a refresh that yields the same token, so tests that are not
+    // about 401 recovery never see a second attempt.
+    refresh: options.refresh ?? (async credential => ({ accessToken: credential.accessToken })),
   })
   // Only the quota tests opt in: the rest assert the shipped wiring's behaviour
   // and must not acquire a store the production host passes only when present.
@@ -77,7 +83,9 @@ async function startShim(
   const harness: Harness = {
     shim: undefined as unknown as WorkBuddyShim,
     store,
+    desktopPath: desktop,
     upstreamBodies: [],
+    upstreamCredentials: [],
     upstreamResponse,
     quota,
   }
@@ -85,8 +93,9 @@ async function startShim(
     store,
     catalog: new WorkBuddyCatalog(),
     client: {
-      async chatStream(_credential, bodyJson): Promise<WorkBuddyChatResult> {
+      async chatStream(credential, bodyJson): Promise<WorkBuddyChatResult> {
         harness.upstreamBodies.push(bodyJson)
+        harness.upstreamCredentials.push(credential)
         return harness.upstreamResponse()
       },
     },
@@ -457,7 +466,8 @@ describe('error text policy against the host AUTH heuristic (PR #58)', () => {
       message: 'unauthorized in some novel wording',
     }))
     const body = JSON.parse(text) as { error: { message: string } }
-    expect(body.error.message).toBe('workbuddy upstream session_dead (http 401): unauthorized in some novel wording')
+    // The refusal itself is kept verbatim; the 401-recovery remedy follows it.
+    expect(body.error.message.startsWith('workbuddy upstream session_dead (http 401): unauthorized in some novel wording')).toBe(true)
     expect(HOST_AUTH_HEURISTIC.test(body.error.message)).toBe(true)
   })
 
@@ -488,6 +498,80 @@ describe('error text policy against the host AUTH heuristic (PR #58)', () => {
     const body = JSON.parse(text) as { error: { message: string } }
     expect(body.error.message).toBe('workbuddy upstream client: plain text refusal without json')
     expect(HOST_AUTH_HEURISTIC.test(body.error.message)).toBe(false)
+  })
+})
+
+describe('WorkBuddy shim 401 recovery', () => {
+  const HTML_401 = '<html>\r\n<head><title>401 Authorization Required</title></head>\r\n<body><center><h1>401 Authorization Required</h1></center></body>\r\n</html>\r\n'
+
+  it('refreshes a rejected-but-unexpired token once and streams the retried answer', async () => {
+    let calls = 0
+    const harness = await startShim(() => {
+      calls += 1
+      return calls === 1
+        ? { ok: false, status: 401, kind: 'session_dead', message: HTML_401 }
+        : {
+          ok: true,
+          response: new Response('data: {"choices":[{"delta":{"content":"重试成功"}}]}\n\ndata: [DONE]\n\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        }
+    }, { refresh: async () => ({ accessToken: 'refreshed-at', expiresInSec: 3600 }) })
+    const { status, body } = await postChat(harness)
+    expect(status).toBe(200)
+    expect(body).toContain('重试成功')
+    // Same body replayed under the new token — never a third attempt.
+    expect(harness.upstreamCredentials.map(credential => credential.accessToken))
+      .toEqual(['at', 'refreshed-at'])
+    expect(harness.upstreamBodies).toHaveLength(2)
+    expect(harness.upstreamBodies[0]).toBe(harness.upstreamBodies[1])
+  })
+
+  it('does not retry when the refresh returns the same rejected token, and names the fix', async () => {
+    const harness = await startShim(
+      () => ({ ok: false, status: 401, kind: 'session_dead', message: HTML_401 }),
+      { refresh: async credential => ({ accessToken: credential.accessToken }) },
+    )
+    const { status, body } = await postChat(harness)
+    expect(status).toBe(401)
+    expect(harness.upstreamCredentials).toHaveLength(1)
+    const message = (JSON.parse(body) as { error: { message: string } }).error.message
+    // Genuine auth failure keeps the status note the host classifies on…
+    expect(message).toContain('workbuddy upstream session_dead (http 401):')
+    // …but the gateway's raw HTML page is not shown, and the text says what to do.
+    expect(message).not.toContain('<html')
+    expect(message).toContain('sign in again')
+  })
+
+  it('retries with a newer same-account desktop token instead of the rejected one', async () => {
+    let calls = 0
+    const harnessRef: { current?: Harness } = {}
+    const harness = await startShim(() => {
+      calls += 1
+      if (calls > 1) {
+        return {
+          ok: true,
+          response: new Response('data: [DONE]\n\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        }
+      }
+      // The desktop app signs the same account in again while the rejected
+      // request is in flight: the re-read in recovery must see the newer token
+      // and skip the refresh endpoint entirely.
+      writeFileSync(harnessRef.current!.desktopPath, JSON.stringify({
+        auth: { accessToken: 'fresh-at', refreshToken: 'rt-2', expiresAt: Date.now() + 7200_000, domain: 'www.codebuddy.cn' },
+        account: { uid: 'uid-1' },
+      }))
+      return { ok: false, status: 401, kind: 'session_dead', message: HTML_401 }
+    }, { refresh: async () => { throw new Error('refresh endpoint should not be needed') } })
+    harnessRef.current = harness
+    const { status } = await postChat(harness)
+    expect(status).toBe(200)
+    expect(harness.upstreamCredentials.map(credential => credential.accessToken))
+      .toEqual(['at', 'fresh-at'])
   })
 })
 

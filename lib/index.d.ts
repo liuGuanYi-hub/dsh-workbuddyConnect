@@ -1250,6 +1250,28 @@ declare class WorkBuddyCredentialStore {
   withStoredCredential<T>(credential: WorkBuddyCredential, operation: (resolved: WorkBuddyCredential) => Promise<T>, isUnauthorized?: (error: unknown) => boolean): Promise<T>;
   /** Force a single-flight token refresh for a specific stored credential. */
   refreshStoredForce(credential: WorkBuddyCredential): Promise<WorkBuddyCredential>;
+  /**
+   * Try to replace a credential the upstream just rejected with 401.
+   *
+   * A rejected access token is not necessarily expired: a sign-in can be ended
+   * server-side (session expired, signed out, or replaced by a later login)
+   * while the stored `expiresAtMs` is still days away. Proactive refresh never
+   * fires in that state, and a pinned slot keeps sending the dead token — the
+   * 2026-12-31 case where the desktop app dropped the slot account's session
+   * and signed into a different account, so mirroring the desktop file could
+   * not help either. The caller asks here after the rejection instead:
+   *
+   * 1. Re-read what the store resolves now — a concurrent refresh, or a newer
+   *    same-account desktop sign-in, may already have replaced the token.
+   * 2. Force one refresh of the rejected credential itself (persisted back to
+   *    the slot or copy it came from).
+   *
+   * Returns the replacement only when its access token actually differs from
+   * the rejected one. `undefined` means every route came back with the same
+   * dead token (refresh failed, or answered with the identical token), which
+   * is the honest signal for the caller to tell the user to sign in again.
+   */
+  recoverFromUnauthorized(rejected: WorkBuddyCredential): Promise<WorkBuddyCredential | undefined>;
   private refreshStoredSingleFlight;
   /**
    * Write a refreshed token back to the slot it came from. Matching by account

@@ -21,7 +21,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import type { WorkBuddyCredentialStore } from './auth.ts'
+import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { bindToUsablePort, hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { quotaAccountOf, type WorkBuddyQuotaStore } from './quota-state.ts'
@@ -159,6 +159,23 @@ function writeOpenAIError(res: ServerResponse, status: number, kind: string, mes
   writeJson(res, status, { error: { message, type: kind, code: kind } })
 }
 
+/** Whether an upstream failure body is an HTML gateway page (e.g. APISIX 401) rather than JSON. */
+function isHtmlBody(body: string): boolean {
+  return /^\s*</u.test(body)
+}
+
+/**
+ * What the user can do when a 401 outlived the one-shot recovery. Deliberately
+ * says which account and where to sign in: "API 密钥无效" alone sent the user
+ * looking for an API key that this plugin never uses.
+ */
+function sessionRemedy(credential: WorkBuddyCredential): string {
+  const name = credential.nickname?.trim() || credential.uid
+  const subject = name === '' ? 'The WorkBuddy sign-in' : `The WorkBuddy sign-in for ${name}`
+  return ` ${subject} is no longer accepted upstream and could not be refreshed automatically;`
+    + ' sign in again with this account in the WorkBuddy desktop app, then retry.'
+}
+
 /** Read a request body with a size cap; over-limit bodies fail the request. */
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -291,17 +308,36 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const prepared = prepareChatBody(raw)
 
     // The account every later request would be billed to, as the same
-    // `uid:enterpriseId` key the visibility and catalog stores use. Read once
-    // here so the success and failure paths below agree on which account they
-    // are talking about even if the user switches mid-request.
-    const account = quotaAccountOf(credential)
+    // `uid:enterpriseId` key the visibility and catalog stores use. Tracked as
+    // the credential changes below so the success and failure paths agree on
+    // which account they are talking about even if the user switches
+    // mid-request or a 401 recovery swaps the token.
+    let account = quotaAccountOf(credential)
 
     const controller = new AbortController()
     req.on('close', () => controller.abort())
-    const result = await client.chatStream(credential, prepared, controller.signal)
+    let result = await client.chatStream(credential, prepared, controller.signal)
+
+    // A 401 rejects the token, not its printed expiry: the sign-in can be ended
+    // server-side (signed out, expired, or replaced by a later login) while
+    // `expiresAtMs` is still days away, so `resolve()` never refreshed it. Ask
+    // the store for a replacement — a newer same-account desktop token or one
+    // forced refresh — and replay the same body exactly once when one exists.
+    if (!result.ok && result.status === 401) {
+      const recovered = await store.recoverFromUnauthorized(credential)
+      if (recovered !== undefined) {
+        credential = recovered
+        account = quotaAccountOf(credential)
+        result = await client.chatStream(credential, prepared, controller.signal)
+      }
+    }
 
     if (!result.ok) {
-      const detail = describeUpstreamRejection(result.message)
+      const detail = isHtmlBody(result.message)
+        ? result.kind === 'session_dead'
+          ? 'the WorkBuddy gateway rejected the access token (session signed out, expired, or replaced elsewhere)'
+          : 'the upstream gateway rejected the request (HTML error page omitted)'
+        : describeUpstreamRejection(result.message)
       const region = regionOf(credential.domain)
       // The region's preparation runs inside `chatStream`, one layer down, so
       // the dump has to replay it — otherwise the file shows a body the
@@ -320,7 +356,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         : ` (http ${result.status})`
       const remedy = result.kind === 'hard_credit'
         ? await exhaustionRemedy(account)
-        : undefined
+        : result.kind === 'session_dead'
+          ? sessionRemedy(credential)
+          : undefined
       // Ask the auto-switcher to repair the situation, without waiting for it:
       // the error below is what the user is blocked on, and a switch that lands
       // after it has been written still fixes every later request. `void` plus a

@@ -13,7 +13,7 @@
 ```text
 请帮我安装并验证 DSH（DeepSeek Harness）插件 dsh-workbuddy-connect（项目地址：https://github.com/corrinehu/dsh-workbuddy-connect）：
 先阅读项目 README，确认我实际使用的界面（Web / Desktop / TUI）与 DSH 内核版本，桌面版以 App 内置核心为准，不要用独立 CLI 的版本代替；
-再按版本对应关系选择插件版本（0.4.0-rc.1→0.7.9-fork.15、0.3.0-rc.2→0.7.9-fork.12、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
+再按版本对应关系选择插件版本（0.4.0-rc.1→0.7.9-fork.16、0.3.0-rc.2→0.7.9-fork.12、0.2.1-rc.2 / rc.1→0.7.8-fork.8、0.2.0-rc.2→0.7.6、rc.1→0.7.0、0.1.5–0.1.7→0.6.5），优先走本机受支持的非插件市场渠道；0.3.0-rc.2 及 0.2.1-rc.1 / rc.2 内核只有本 fork 的构建可用，来源是本机 tarball 而不是 npm；部分 Desktop 发行版（尤其官方 Electron 版）的 profile 由 App 管理，各发行版规则未必相同，先确认我所用的发行版，再探查其合规的安装方式，但不得绕过其校验；
 任何本地文件或配置改动，先征得我同意并做好备份；
 装完后验证模型选择器里出现 WorkBuddy 分组，并陪我完成一次简短对话；
 若 Desktop 安装仍因 generation 校验失败（如 @types/retry 误报），请如实报告、参照上游 dataelement/dsh-desktop#688，并建议我改用独立的 Web / TUI，不要修改依赖包或绕过校验。
@@ -23,7 +23,7 @@
 
 | DSH 内核 | 推荐插件版 |
 |---|---|
-| 0.4.0-rc.1 | **0.7.9-fork.15**（本 fork 的本地构建，见「版本兼容与历史版本」） |
+| 0.4.0-rc.1 | **0.7.9-fork.16**（本 fork 的本地构建，见「版本兼容与历史版本」） |
 | 0.3.0-rc.2 | 0.7.9-fork.12（本 fork 历史构建） |
 | 0.2.1-rc.2 / rc.1 | 0.7.8-fork.8（本 fork 历史构建） |
 | 0.2.0-rc.2 | 0.7.6（npm latest） |
@@ -147,7 +147,8 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 | DSH 内核 | 推荐插件版 | 注意事项 |
 |---|---|---|
-| `0.4.0-rc.1` | `0.7.9-fork.15`（本 fork） | 在 fork.14（DSH 0.4.0-rc.1 适配 + 国际版默认显隐）基础上修复多账号槽位：桌面 App 刷新同账号令牌后，活动槽位在桌面文件更新、同账号且到期更晚时自动吸收桌面凭据并回写槽位；桌面登录其他账号时仍保持槽位优先，解决「刷新模型列表/积分查询」401。其余同 fork.14。 |
+| `0.4.0-rc.1` | `0.7.9-fork.16`（本 fork） | 在 fork.15 基础上修复「对话发送后报 API 密钥无效（AUTH / 401）」：聊天请求被上游 401 拒绝时，先重读桌面/槽位凭据（含同账号更新的桌面令牌），再用被拒凭据强制刷新一次令牌，拿到新令牌就原样重放同一请求一次；刷新仍是同一令牌则不再重试，并把网关 HTML 401 页换成人话：说明是当前账号的 WorkBuddy 登录已失效、自动刷新失败，请在 WorkBuddy 桌面端用该账号重新登录后重试。其余同 fork.15。 |
+| `0.4.0-rc.1`（早前构建） | `0.7.9-fork.15`（本 fork） | 在 fork.14（DSH 0.4.0-rc.1 适配 + 国际版默认显隐）基础上修复多账号槽位：桌面 App 刷新同账号令牌后，活动槽位在桌面文件更新、同账号且到期更晚时自动吸收桌面凭据并回写槽位；桌面登录其他账号时仍保持槽位优先，解决「刷新模型列表/积分查询」401。其余同 fork.14。 |
 | `0.4.0-rc.1`（早前构建） | `0.7.9-fork.14`（本 fork） | 国际版内置目录补 `DeepSeek-V4.1-Flash x0.11` 费率 + 实时目录缺价时以 0.11 兜底，国际版默认只勾选 DeepSeek / 免费 / 低于 DeepSeek 的模型；其余同 fork.13。 |
 | `0.4.0-rc.1`（早前构建） | `0.7.9-fork.13`（本 fork） | 首个适配 DSH 0.4.0-rc.1 内核的构建（peer / cordis 4.3 / pi-ai 1.11.0 / `remote:session`）；国际版内置目录当时无带价 DeepSeek，默认显隐 fail-open 全显示，已在 fork.14 修复。 |
 | `0.3.0-rc.2` | `0.7.9-fork.12`（本 fork） | 合入上游 0.7.9 的三项改动并适配 0.3.0-rc.2 内核：现代 `SettingsForms` 下恢复国际版最大上下文窗口开关并持久化（按 profile entry id 绑定、延迟绑定退避重试、监听文档更新、写入回读校验）；本地 shim 绑定端口时跳过 fetch 规范禁用端口（6000 / 10080 等），避免被分到禁用端口导致国际版 502；明细页同名积分包合并为一行。保留 fork.9–fork.11 的 0.3.0 适配、WorkBuddy 5.13+ 布局兼容与模型默认筛选。fork 构建不再提示上游更新。 |
@@ -161,6 +162,7 @@ dsh plugin --profile web exec dsh-workbuddy-connect doctor --provider workbuddy-
 
 历次更新（完整记录见 [releases](https://github.com/corrinehu/dsh-workbuddy-connect/releases)）：
 
+- **0.7.9-fork.16**（本 fork）：**修复对话请求被上游 401 拒绝后只报「API 密钥无效」的问题**。现象：DSH 对话发送后显示「本轮运行失败 API 密钥无效 AUTH」，同时本地 `~/.dsh/workbuddy-last-failure.json` 记录 `status: 401`、`kind: session_dead`、网关返回 `401 Authorization Required (openresty)`。原因是凭据被服务端判失效时本地 `expiresAtMs` 往往还没到（会话过期、被登出或被后续登录顶掉），主动刷新不会触发；多账号槽位固定发送该槽位的旧令牌，桌面又登录着另一个账号时也吸收不到新令牌。本版在聊天转发层增加一次性 401 恢复：重读当前凭据（桌面同账号的新令牌会被吸收），否则用被拒凭据强制刷新一次；拿到不同令牌就原样重放同一请求一次，成功后照常返回。若刷新失败或返回同一令牌则不再重试，错误详情不再回显网关 HTML，并明确提示「该账号的 WorkBuddy 登录已失效、自动刷新失败，请在桌面端用此账号重新登录后重试」。
 - **0.7.9-fork.15**（本 fork）：**修复多账号槽位在桌面 App 刷新同一账号令牌后持续 401**。桌面 App 刷新或重新登录同一账号时，服务端会让槽位里旧的访问令牌失效，但槽位自己的 `expiresAtMs` 还没到，插件照旧发送旧令牌，于是「刷新模型列表」「积分查询」都返回 `401 Authorization Required (openresty)`（实测 WorkBuddy 5.13.2，CN 槽位与桌面同为 `60f79193-…`）。本版在槽位模式解析活动槽位时，若桌面凭据文件比槽位最后一次写入更新、桌面登录的是**同一账号**、且桌面凭据到期更晚，就吸收桌面凭据并回写该槽位；桌面登录的是其他账号时保持槽位优先。桌面文件未更新时只做一次 mtime 判断，不触发解密或 Electron 查找。
 - **0.7.9-fork.14**（本 fork）：**国际版默认模型显隐补齐同类规则**。fork.11 的默认筛选此前实际只在国内版内置目录生效：国际版内置目录把 `DeepSeek-V4.1-Flash` 标为价格未知（`rateUnknown`），找不到 DeepSeek 付费基准，按 fail-open 规则让新账号默认看到全部 20 个模型。本版①给国际版内置目录的 `DeepSeek-V4.1-Flash` 补上与国内版一致的 `x0.11` 费率（仅改内置兜底快照，实时目录仍优先）；②在 `defaultHiddenModelIds` 增加可选兜底基准：国际版在实时目录也拿不到带价 DeepSeek（例如促销期间服务端把折后价写进倍率、原价未知）时以 `0.11` 作为基准，国内版仍维持原 fail-open 不变。核对结果：国际版内置目录 20 个模型默认只勾选 `deepseek-v4.1-flash`，其余 19 个默认关闭，其中包括 `hy3`、`hy4-preview-f`、`auto` 这类价格未知项，以及最便宜的 `gpt-5.6-luna`（x0.14 > 0.11）；国内版 19 个模型默认显示 7 个不变。首次手动勾选/取消后仍固化为该账号显式列表。
 - **0.7.9-fork.13**（本 fork）：**适配 DSH 0.4.0-rc.1 内核**。DSH 0.4.0-rc.1 把 `@deepseek-ai/dsh-*` 升到 `0.4.0-rc.1`、cordis 升到 4.3.0、schemastery 升到 3.21.0、pi-ai 升到 1.11.0，而上游 0.7.9 的 peer 仍精确钉在 `0.2.1-rc.2`，插件面板会报「与 DSH 0.4.0-rc.1 不兼容」。逐包比对两代类型声明后确认服务层接口无破坏性改动：`dsh-llm` 只在 `LlmFailure`/响应上新增可选 `traceId`、给 `max-tokens` 加可选 `maxTokens`；`dsh-llm-pi-ai` 新增 Gemini `thinkingConfig`/`requiresToolCallId` 与图像默认尺寸常量，`ResolvedPiAiProviderProfile` / `PiAiAdapterOptions` 形状不变；`dsh-settings`、`dsh-home-paths`、`dsh-atomic-write`、`dsh-attachment` 均为文档或可选字段变化（`coordinateSpace`）。唯一必须改的是 cordis 4.3 把关联服务名的分隔符由 `.` 统一为 `:`：宿主客户端包（如 `dsh-client-ui-model-selection`）已 inject `remote:session`，旧点号仅靠过渡归一化；本版把客户端入口的 `inject` 从 `remote.session` 改为 `remote:session`。依赖与元数据方面：七个服务 peer 放宽到 `^0.4.0-rc.1`，cordis `^4.3.0`、schemastery `^3.21.0`，pi-ai 固定 `1.11.0`（`REQUIRED_PI_AI_VERSION` 同步），devDeps 全部升到 `0.4.0-rc.1`。其余功能（模型目录、多账号切换、额度检测、自动切换、更新提醒关闭）保持不变。模型显隐仍沿用 fork.11 的默认规则：**免费模型（`free` 或 `x0.00`）、DeepSeek 系列，以及价格严格低于目录中最低 DeepSeek 付费价（当前为 `x0.11`）的模型默认勾选；同价、更高或读不到价格的模型默认关闭（不载入模型选择器）；目录里没有带价格的 DeepSeek 模型时不做默认隐藏。首次手动勾选/取消后会把这时的列表固化为该账号的显式配置，此后不再套用默认规则**（本轮未改 `src/visibility-defaults.ts`；按内置目录核对：国内版 19 个模型默认显示 7 个、隐藏 12 个；国际版内置目录当时没有带价 DeepSeek，按 fail-open 不隐藏，已在 fork.14 补齐）。

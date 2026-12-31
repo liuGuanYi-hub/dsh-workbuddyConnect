@@ -498,6 +498,48 @@ export class WorkBuddyCredentialStore {
     return this.refreshStoredSingleFlight(credential)
   }
 
+  /**
+   * Try to replace a credential the upstream just rejected with 401.
+   *
+   * A rejected access token is not necessarily expired: a sign-in can be ended
+   * server-side (session expired, signed out, or replaced by a later login)
+   * while the stored `expiresAtMs` is still days away. Proactive refresh never
+   * fires in that state, and a pinned slot keeps sending the dead token — the
+   * 2026-12-31 case where the desktop app dropped the slot account's session
+   * and signed into a different account, so mirroring the desktop file could
+   * not help either. The caller asks here after the rejection instead:
+   *
+   * 1. Re-read what the store resolves now — a concurrent refresh, or a newer
+   *    same-account desktop sign-in, may already have replaced the token.
+   * 2. Force one refresh of the rejected credential itself (persisted back to
+   *    the slot or copy it came from).
+   *
+   * Returns the replacement only when its access token actually differs from
+   * the rejected one. `undefined` means every route came back with the same
+   * dead token (refresh failed, or answered with the identical token), which
+   * is the honest signal for the caller to tell the user to sign in again.
+   */
+  async recoverFromUnauthorized(rejected: WorkBuddyCredential): Promise<WorkBuddyCredential | undefined> {
+    try {
+      const latest = await this.current()
+      if (
+        latest !== undefined
+        && sameAccountIdentity(latest, rejected)
+        && latest.accessToken !== rejected.accessToken
+      ) {
+        return latest
+      }
+    } catch {
+      // An unreadable desktop file must not block the refresh path below.
+    }
+    try {
+      const refreshed = await this.refreshStoredSingleFlight(rejected)
+      return refreshed.accessToken !== rejected.accessToken ? refreshed : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   private refreshStoredSingleFlight(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
     const key = `${credential.uid}:${credential.enterpriseId ?? ''}:${credential.accessToken}`
     const existing = this.storedInflight.get(key)

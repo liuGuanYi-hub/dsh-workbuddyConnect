@@ -9,6 +9,7 @@ import {
   WorkBuddyCredentialStore,
   WORKBUDDY_AUTH_FILE_ENV,
   type WorkBuddyCredential,
+  type WorkBuddyStoreOptions,
 } from '../src/auth.ts'
 import { AI_VARIANT, CN_VARIANT } from '../src/variants.ts'
 
@@ -139,6 +140,45 @@ describe('WorkBuddyCredentialStore', () => {
       },
     })
     await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at' })
+  })
+
+  it('recoverFromUnauthorized forces a refresh on a not-yet-expired token and persists it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    const own = join(dir, 'own.json')
+    await writeFile(desktop, nestedDoc(Date.now() + 3600_000))
+    let refreshes = 0
+    const store = new WorkBuddyCredentialStore({
+      desktopPath: desktop,
+      ownPath: own,
+      refresh: async () => {
+        refreshes += 1
+        return { accessToken: 'fresh', refreshToken: 'rt2', expiresInSec: 3600 }
+      },
+    })
+    const rejected = await store.resolve()
+    // The token is not near expiry, so ordinary resolve() would never refresh it.
+    expect(refreshes).toBe(0)
+    await expect(store.recoverFromUnauthorized(rejected)).resolves.toMatchObject({ accessToken: 'fresh' })
+    expect(refreshes).toBe(1)
+    const saved = JSON.parse(await readFile(own, 'utf8')) as { credential: { accessToken: string } }
+    expect(saved.credential.accessToken).toBe('fresh')
+  })
+
+  it('recoverFromUnauthorized returns undefined when refresh fails or yields the same token', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-store-'))
+    CLEANUP.push(() => rm(dir, { recursive: true, force: true }))
+    const desktop = join(dir, 'workbuddy-desktop.info')
+    await writeFile(desktop, nestedDoc(Date.now() + 3600_000))
+    const build = (refresh: WorkBuddyStoreOptions['refresh']): WorkBuddyCredentialStore =>
+      new WorkBuddyCredentialStore({ desktopPath: desktop, ownPath: join(dir, 'own.json'), refresh })
+    const failing = build(async () => { throw new Error('Offline user session not found') })
+    const same = build(async credential => ({ accessToken: credential.accessToken }))
+    for (const store of [failing, same]) {
+      const rejected = await store.resolve()
+      await expect(store.recoverFromUnauthorized(rejected)).resolves.toBeUndefined()
+    }
   })
 
   it('serves the persisted copy with its expiry and identity after the desktop file disappears', async () => {
